@@ -18,3 +18,7 @@ ctl017_test(test_co_robust)
 if(CTL017_PERMIT_OD)
   ctl017_test(test_permit)
 endif()
+
+ctl017_test(test_monitor)
+ctl017_test(test_aux_outputs)
+ctl017_test(test_node)
