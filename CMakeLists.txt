@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
-# CTL-017 CANopen and application layers, host tests and tools.
+# CTL-017 lift node (CANopen, application, monitor, outputs), host tests and tools.
 # Host build:   cmake -S . -B build && cmake --build build && ctest --test-dir build
 # Cortex-M4:    cmake -S . -B build-m4 -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 #               (object libraries only, no tests)
-# The lift core, the plant model and the board port are not part of this
-# build; they stay on the draft branch of upperbody-fw #16 for the owner.
+# G474 image: firmware/ctl017/board/nucleo_g474re (own CMake project).
+# Lift motion (lane H) is not part of this build.
 cmake_minimum_required(VERSION 3.16)
 project(openamr_upperbody_fw C)
 

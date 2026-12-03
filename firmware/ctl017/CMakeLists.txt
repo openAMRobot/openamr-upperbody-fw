@@ -47,5 +47,9 @@ if(CTL017_PERMIT_OD)
     message(FATAL_ERROR "CTL017_PERMIT_OD=ON needs CTL017_PERMIT_DEFS (TODO(Evans), see docs/ctl017_permit_contract.md)")
   endif()
   target_compile_definitions(ctl017_app PUBLIC CTL017_PERMIT_OD ${CTL017_PERMIT_DEFS})
+  # ctl017_iface is an OBJECT library on the M4: PUBLIC defines do not
+  # reach its users, so every library that includes lift_iface.h gets it.
   target_compile_definitions(ctl017_iface PUBLIC CTL017_PERMIT_OD)
+  target_compile_definitions(ctl017_monitor PUBLIC CTL017_PERMIT_OD)
+  target_compile_definitions(ctl017_outputs PUBLIC CTL017_PERMIT_OD)
 endif()
