@@ -155,7 +155,7 @@ typedef struct {
     int32_t stop_pos_um[CTL017_NUM_STOPS]; /* 0x2100:01..03 */
     /* 0x2101:01..32 in this order (wire types in the OD document) */
     int32_t hall_nm_per_count;
-    bool hall_count_up_positive;
+    bool hall_count_up_positive; /* not used by the monitor: see 0x2102:02 and docs/ctl017-monitor.md */
     int32_t stop_tol_um;
     int32_t xcheck_tol_um;
     int32_t sensor_edge_offset_up_um;

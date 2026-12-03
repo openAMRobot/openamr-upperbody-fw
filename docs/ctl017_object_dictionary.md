@@ -120,6 +120,7 @@ RPDO2 has no deadline. On loss of the core heartbeat the outputs hold by default
 | 10 | sequence conflict |
 | 11 | motor power absent |
 | 12 | core heartbeat stale: 0x701 not received since start-up, timed out, or the consumer 0x1016:01 is disabled (D12 alternative a; proposal, code number TODO(Evans) to confirm with D11) |
+| 13 | motion not available: this build has no motion module (rc.2 lift node without lane H). MOVE_TO_STOP with a valid stop_id and START_HOMING get 13; STOP, CLEAR_FAULT, 1, 9 and 10 work as above (proposal, code number TODO(Evans) to confirm with D11; see docs/ctl017-monitor.md) |
 | 0xFF | no command since start-up |
 
 Check order for MOVE_TO_STOP in the firmware: 1, 3, 5, 12, 6, 2, already at that stop (accepted, no motion), 11, 4. STOP is never rejected. CLEAR_FAULT: 5 while motion is in progress; accepted no-op without a fault (D9); otherwise clears every fault whose condition is gone and answers 7 if any remain. START_HOMING: 3, 5, 12, 8, then 11 and 4 if motion is needed.
