@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SocketCAN harness of the CTL-017 application layer (Linux only) and the
-# vcan pytest. No lift core or plant model: the status is fixed.
+# vcan pytest. Runs the lift node without a motion module; inputs from stdin.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(ctl017_sim ctl017_sim.c)
   target_compile_definitions(ctl017_sim PRIVATE _DEFAULT_SOURCE)
