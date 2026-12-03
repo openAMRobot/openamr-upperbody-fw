@@ -55,7 +55,7 @@ target_include_directories(ctl017_fw PUBLIC
   ${FW}/canopen/include ${FW}/iface/include ${FW}/monitor/include ${FW}/outputs/include ${FW}/app/include)
 target_compile_options(ctl017_fw PRIVATE -Os -Wall -Wextra -Werror)
 
-add_executable(ctl017.elf board_main.c ${DEV}/Source/Templates/gcc/startup_stm32g474xx.s)
+add_executable(ctl017.elf board_main.c syscalls.c ${DEV}/Source/Templates/gcc/startup_stm32g474xx.s)
 target_include_directories(ctl017.elf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(ctl017.elf PRIVATE ${CTL017_BOARD_DEFS})
 target_compile_options(ctl017.elf PRIVATE $<$<COMPILE_LANGUAGE:C>:-Os -Wall -Wextra -Werror>)

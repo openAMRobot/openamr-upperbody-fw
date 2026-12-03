@@ -2,4 +2,3 @@ build/
 build-*/
 __pycache__/
 *.pyc
-firmware/ctl017/board/nucleo_g474re/vendor/
