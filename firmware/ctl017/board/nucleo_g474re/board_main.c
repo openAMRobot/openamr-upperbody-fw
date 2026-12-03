@@ -26,7 +26,6 @@
 static FDCAN_HandleTypeDef hfdcan1;
 static TIM_HandleTypeDef htim5;
 static ADC_HandleTypeDef hadc1;
-static IWDG_HandleTypeDef hiwdg;
 static ctl017_node_t node;
 static ctl017_app_config_t cfg;
 static ctl017_board_inputs_t inputs;
@@ -475,17 +474,7 @@ static void analog_sample(ctl017_board_inputs_t *in)
 #endif
 }
 
-/* ---- IWDG: fed only by the control loop -------------------------------- */
-static void iwdg_init(void)
-{
-    hiwdg.Instance = IWDG;
-    hiwdg.Init.Prescaler = IWDG_PRESCALER_32; /* LSI 32 kHz / 32 = 1 kHz */
-    hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
-    hiwdg.Init.Reload = BOARD_IWDG_RELOAD_MS;
-    if (HAL_IWDG_Init(&hiwdg) != HAL_OK) {
-        Error_Handler();
-    }
-}
+/* ---- Independent watchdog: lane H, added by the lift motion PR (Evans reviews). ---- */
 
 /* Reset cause bits for 0x2300:02 (proposal, TODO(Evans) encoding):
  * bit 0 pin, 1 brown-out, 2 software, 3 IWDG, 4 WWDG, 5 low power, 6 option byte. */
@@ -631,7 +620,6 @@ int main(void)
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, NULL, 32, HAL_GetTick());
     node.status.reset_cause = cause;
     tim5_init(CTL017_HALL_EDGES_X4);
-    iwdg_init();
 
     for (;;) {
         while (tick_flag == 0u) {
@@ -656,6 +644,5 @@ int main(void)
         if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {
             HAL_NVIC_SystemReset();
         }
-        (void)HAL_IWDG_Refresh(&hiwdg);
     }
 }
