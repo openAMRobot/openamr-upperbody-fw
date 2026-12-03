@@ -1,0 +1,661 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 OpenAMRobot (Botshare LTD)
+ *
+ * CTL-017 board port for the NUCLEO-G474RE: clocks, FDCAN1 at 500 kbit/s
+ * with bus-off recovery, the 1 kHz tick, TIM5 counting Hall edges, ADC1
+ * on the current sense, GPIO inputs and the non-safety outputs. It feeds
+ * the portable node (firmware/ctl017/app/ctl017_node.h).
+ *
+ * Build-verified only, never run on hardware. Lift motion is lane H
+ * (PR 4): this image registers no motion module, so the IFX007T
+ * half-bridges stay off (INH low) whatever the node is asked to do.
+ */
+#include <string.h>
+
+#include "board_config.h"
+#include "board_pins.h"
+#include "ctl017/ctl017_node.h"
+#include "stm32g4xx_hal.h"
+
+#ifdef BOARD_SUPPLY_ADC_CHANNEL
+#if !defined(BOARD_SUPPLY_PIN_MAX_MV) || (BOARD_SUPPLY_PIN_MAX_MV > 3600)
+#error "Analog supply pin above VDD + 0.3 V (DS12288 Rev 6 Table 20): fix the divider first"
+#endif
+#endif
+
+static FDCAN_HandleTypeDef hfdcan1;
+static TIM_HandleTypeDef htim5;
+static ADC_HandleTypeDef hadc1;
+static IWDG_HandleTypeDef hiwdg;
+static ctl017_node_t node;
+static ctl017_app_config_t cfg;
+static ctl017_board_inputs_t inputs;
+static uint32_t can_tx_dropped;
+static uint32_t vdda_mv = 3300u;
+
+static const board_pin_t pin_stop[CTL017_NUM_STOPS] = {BOARD_STOP0, BOARD_STOP1, BOARD_STOP2};
+static const board_pin_t pin_lower = BOARD_LOWER_LIMIT;
+static const board_pin_t pin_upper = BOARD_UPPER_LIMIT;
+static const board_pin_t pin_motor_sense = BOARD_MOTOR_SENSE;
+static const board_pin_t pin_hall_supply = BOARD_HALL_SUPPLY_OK;
+static const board_pin_t pin_estop2 = BOARD_ESTOP2_NO;
+static const board_pin_t pin_spare[3] = {BOARD_SPARE1, BOARD_SPARE2, BOARD_SPARE3};
+static const board_pin_t pin_light = BOARD_HEAD_LIGHT;
+static const board_pin_t pin_getac = BOARD_GETAC_EN;
+static const board_pin_t pin_in_a = BOARD_HB_IN_A;
+static const board_pin_t pin_in_b = BOARD_HB_IN_B;
+static const board_pin_t pin_inh_a = BOARD_HB_INH_A;
+static const board_pin_t pin_inh_b = BOARD_HB_INH_B;
+static const board_pin_t pin_led = BOARD_LED;
+
+void Error_Handler(void);
+void SysTick_Handler(void);
+
+/* ---- Clock: HSE 24 MHz (X3, UM2505 Rev 7 section 7.5.1), PLL to 170 MHz.
+ * HSE because CAN needs better than the HSI16 drift of up to 1 % (DS12288
+ * Rev 6, HSI16 table). If the crystal does not start, the HSI is used and
+ * the node still runs (TODO(Evans): accept or refuse CAN on HSI). */
+static bool clock_config(void)
+{
+    RCC_OscInitTypeDef osc = {0};
+    RCC_ClkInitTypeDef clk = {0};
+    RCC_PeriphCLKInitTypeDef per = {0};
+    bool hse = true;
+
+    HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE | RCC_OSCILLATORTYPE_LSI;
+    osc.HSEState = RCC_HSE_ON;
+    osc.LSIState = RCC_LSI_ON;
+    osc.PLL.PLLState = RCC_PLL_ON;
+    osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    osc.PLL.PLLM = RCC_PLLM_DIV6; /* 4 MHz */
+    osc.PLL.PLLN = 85;            /* 340 MHz VCO */
+    osc.PLL.PLLP = RCC_PLLP_DIV2;
+    osc.PLL.PLLQ = RCC_PLLQ_DIV2;
+    osc.PLL.PLLR = RCC_PLLR_DIV2; /* 170 MHz */
+    if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+        hse = false;
+        memset(&osc, 0, sizeof(osc));
+        osc.OscillatorType = RCC_OSCILLATORTYPE_HSI | RCC_OSCILLATORTYPE_LSI;
+        osc.HSIState = RCC_HSI_ON;
+        osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+        osc.LSIState = RCC_LSI_ON;
+        osc.PLL.PLLState = RCC_PLL_ON;
+        osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+        osc.PLL.PLLM = RCC_PLLM_DIV4;
+        osc.PLL.PLLN = 85;
+        osc.PLL.PLLP = RCC_PLLP_DIV2;
+        osc.PLL.PLLQ = RCC_PLLQ_DIV2;
+        osc.PLL.PLLR = RCC_PLLR_DIV2;
+        if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+            Error_Handler();
+        }
+    }
+    clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    clk.APB1CLKDivider = RCC_HCLK_DIV1;
+    clk.APB2CLKDivider = RCC_HCLK_DIV1;
+    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_4) != HAL_OK) {
+        Error_Handler();
+    }
+    per.PeriphClockSelection = RCC_PERIPHCLK_FDCAN | RCC_PERIPHCLK_ADC12;
+    per.FdcanClockSelection = RCC_FDCANCLKSOURCE_PCLK1;
+    per.Adc12ClockSelection = RCC_ADC12CLKSOURCE_SYSCLK;
+    if (HAL_RCCEx_PeriphCLKConfig(&per) != HAL_OK) {
+        Error_Handler();
+    }
+    return hse;
+}
+
+/* ---- GPIO ---------------------------------------------------------------- */
+static void enable_port_clock(GPIO_TypeDef *p)
+{
+    if (p == GPIOA) {
+        __HAL_RCC_GPIOA_CLK_ENABLE();
+    } else if (p == GPIOB) {
+        __HAL_RCC_GPIOB_CLK_ENABLE();
+    } else if (p == GPIOC) {
+        __HAL_RCC_GPIOC_CLK_ENABLE();
+    } else if (p == GPIOD) {
+        __HAL_RCC_GPIOD_CLK_ENABLE();
+    }
+}
+
+static void pin_input(const board_pin_t *p, uint32_t pull)
+{
+    if (p->port == NULL) {
+        return;
+    }
+    GPIO_InitTypeDef g = {0};
+    enable_port_clock(p->port);
+    g.Pin = p->pin;
+    g.Mode = GPIO_MODE_INPUT;
+    g.Pull = pull;
+    HAL_GPIO_Init(p->port, &g);
+}
+
+static void pin_output(const board_pin_t *p, bool initial)
+{
+    if (p->port == NULL) {
+        return;
+    }
+    GPIO_InitTypeDef g = {0};
+    enable_port_clock(p->port);
+    HAL_GPIO_WritePin(p->port, p->pin, initial ? GPIO_PIN_SET : GPIO_PIN_RESET); /* before the driver */
+    g.Pin = p->pin;
+    g.Mode = GPIO_MODE_OUTPUT_PP;
+    g.Pull = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(p->port, &g);
+}
+
+static bool pin_read(const board_pin_t *p, bool active_low)
+{
+    if (p->port == NULL) {
+        return false;
+    }
+    bool high = HAL_GPIO_ReadPin(p->port, p->pin) == GPIO_PIN_SET;
+    return active_low ? !high : high;
+}
+
+static void pin_write(const board_pin_t *p, bool on)
+{
+    if (p->port != NULL) {
+        HAL_GPIO_WritePin(p->port, p->pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    }
+}
+
+static void gpio_init(void)
+{
+    /* Half-bridges off first (INH low = both outputs high impedance). */
+    pin_output(&pin_inh_a, false);
+    pin_output(&pin_inh_b, false);
+    pin_output(&pin_in_a, false);
+    pin_output(&pin_in_b, false);
+    /* Boot states: light off, Getac on (ctl017/aux_outputs.h). */
+    pin_output(&pin_light, false);
+    pin_output(&pin_getac, BOARD_GETAC_ACTIVE_HIGH != 0);
+    pin_output(&pin_led, false);
+    for (unsigned k = 0; k < CTL017_NUM_STOPS; k++) {
+        pin_input(&pin_stop[k], GPIO_NOPULL);
+    }
+    pin_input(&pin_lower, GPIO_NOPULL);
+    pin_input(&pin_upper, GPIO_NOPULL);
+    pin_input(&pin_motor_sense, GPIO_NOPULL);
+    pin_input(&pin_hall_supply, GPIO_NOPULL);
+    pin_input(&pin_estop2, GPIO_PULLUP);
+    for (unsigned i = 0; i < 3u; i++) {
+        pin_input(&pin_spare[i], GPIO_PULLUP);
+    }
+}
+
+/* ---- FDCAN1, classic CAN 500 kbit/s ---------------------------------------
+ * PCLK1 170 MHz / 10 = 17 MHz, 1 + 29 + 4 = 34 tq = 500 kbit/s, sample
+ * point 88.2 %. The base controller FDCAN3 (platform-fw OpenAMRobot.ioc)
+ * runs 48 MHz / 6, 1 + 13 + 2 = 16 tq, sample point 87.5 %. */
+static void fdcan_init(void)
+{
+    hfdcan1.Instance = FDCAN1;
+    hfdcan1.Init.ClockDivider = FDCAN_CLOCK_DIV1;
+    hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
+    hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
+    hfdcan1.Init.AutoRetransmission = ENABLE;
+    hfdcan1.Init.TransmitPause = DISABLE;
+    hfdcan1.Init.ProtocolException = DISABLE;
+    hfdcan1.Init.NominalPrescaler = 10;
+    hfdcan1.Init.NominalSyncJumpWidth = 4;
+    hfdcan1.Init.NominalTimeSeg1 = 29;
+    hfdcan1.Init.NominalTimeSeg2 = 4;
+    hfdcan1.Init.DataPrescaler = 1;
+    hfdcan1.Init.DataSyncJumpWidth = 1;
+    hfdcan1.Init.DataTimeSeg1 = 1;
+    hfdcan1.Init.DataTimeSeg2 = 1;
+    hfdcan1.Init.StdFiltersNbr = 0;
+    hfdcan1.Init.ExtFiltersNbr = 0;
+    hfdcan1.Init.TxFifoQueueMode = FDCAN_TX_FIFO_OPERATION;
+    if (HAL_FDCAN_Init(&hfdcan1) != HAL_OK) {
+        Error_Handler();
+    }
+    /* All standard frames into FIFO 0, extended rejected; the CANopen layer
+     * filters by ID and checks the length. */
+    if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_REJECT, FDCAN_FILTER_REMOTE,
+                                     FDCAN_REJECT_REMOTE) != HAL_OK) {
+        Error_Handler();
+    }
+    if (HAL_FDCAN_Start(&hfdcan1) != HAL_OK) {
+        Error_Handler();
+    }
+}
+
+void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *h)
+{
+    if (h->Instance != FDCAN1) {
+        return;
+    }
+    const board_pin_t rx = BOARD_FDCAN1_RX;
+    const board_pin_t tx = BOARD_FDCAN1_TX;
+    GPIO_InitTypeDef g = {0};
+    __HAL_RCC_FDCAN_CLK_ENABLE();
+    enable_port_clock(rx.port);
+    g.Pin = rx.pin | tx.pin;
+    g.Mode = GPIO_MODE_AF_PP;
+    g.Pull = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Alternate = BOARD_FDCAN1_AF;
+    HAL_GPIO_Init(rx.port, &g);
+}
+
+static const uint32_t dlc_code[9] = {
+    FDCAN_DLC_BYTES_0, FDCAN_DLC_BYTES_1, FDCAN_DLC_BYTES_2, FDCAN_DLC_BYTES_3, FDCAN_DLC_BYTES_4,
+    FDCAN_DLC_BYTES_5, FDCAN_DLC_BYTES_6, FDCAN_DLC_BYTES_7, FDCAN_DLC_BYTES_8,
+};
+
+/* Bus-off: the FDCAN sets CCCR.INIT on bus-off. Recovery clears INIT after
+ * a pause so the controller waits for 128 x 11 recessive bits and rejoins.
+ * While bus-off and during the pause the node reports bus_off, which puts
+ * the auxiliary outputs to their CAN-loss states.
+ * TODO(Evans): recovery pause and whether to give up after n events. */
+#define BUSOFF_PAUSE_MS 100u
+static bool bus_off_state;
+static uint32_t bus_off_since;
+
+static bool can_bus_off(uint32_t now)
+{
+    bool bo = (FDCAN1->PSR & FDCAN_PSR_BO) != 0u;
+    if (bo && !bus_off_state) {
+        bus_off_state = true;
+        bus_off_since = now;
+    }
+    if (bus_off_state && (uint32_t)(now - bus_off_since) >= BUSOFF_PAUSE_MS) {
+        if ((FDCAN1->CCCR & FDCAN_CCCR_INIT) != 0u) {
+            FDCAN1->CCCR &= ~FDCAN_CCCR_INIT;
+        }
+        if (!bo) {
+            bus_off_state = false;
+        }
+    }
+    return bus_off_state;
+}
+
+static bool can_send(void *ctx, const co_frame_t *f)
+{
+    (void)ctx;
+    if (bus_off_state) {
+        can_tx_dropped++;
+        return false;
+    }
+    FDCAN_TxHeaderTypeDef th = {0};
+    th.Identifier = f->id;
+    th.IdType = FDCAN_STANDARD_ID;
+    th.TxFrameType = f->rtr ? FDCAN_REMOTE_FRAME : FDCAN_DATA_FRAME;
+    th.DataLength = dlc_code[f->dlc > 8u ? 8u : f->dlc];
+    th.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+    th.BitRateSwitch = FDCAN_BRS_OFF;
+    th.FDFormat = FDCAN_CLASSIC_CAN;
+    th.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+    th.MessageMarker = 0;
+    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &th, (uint8_t *)f->data) != HAL_OK) {
+        can_tx_dropped++;
+        return false;
+    }
+    return true;
+}
+
+static void can_poll(uint32_t now)
+{
+    FDCAN_RxHeaderTypeDef rh;
+    uint8_t data[8];
+    unsigned budget = 16u; /* bounded work per tick */
+    while (budget-- > 0u && HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0u) {
+        if (HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &rh, data) != HAL_OK) {
+            break;
+        }
+        if (rh.IdType != FDCAN_STANDARD_ID) {
+            continue;
+        }
+        co_frame_t f;
+        memset(&f, 0, sizeof(f));
+        f.id = (uint16_t)rh.Identifier;
+        f.rtr = rh.RxFrameType == FDCAN_REMOTE_FRAME;
+        for (uint8_t n = 0; n <= 8u; n++) {
+            if (dlc_code[n] == rh.DataLength) {
+                f.dlc = n;
+            }
+        }
+        if (!f.rtr) {
+            memcpy(f.data, data, f.dlc);
+        }
+        ctl017_node_rx(&node, &f, now);
+    }
+}
+
+/* ---- TIM5 counts Hall edges ----------------------------------------------
+ * The edge mode (0x2102:01) selects the counting mode. Until it is set the
+ * timer runs in x4 so that the raw count in TPDO2 is visible for the
+ * commissioning; the position stays invalid without the full config. */
+static uint8_t tim5_mode;
+
+static void tim5_init(uint8_t mode)
+{
+    TIM_Encoder_InitTypeDef enc = {0};
+    (void)HAL_TIM_Encoder_Stop(&htim5, TIM_CHANNEL_ALL);
+    (void)HAL_TIM_Encoder_DeInit(&htim5);
+    htim5.Instance = TIM5;
+    htim5.Init.Prescaler = 0;
+    htim5.Init.CounterMode = TIM_COUNTERMODE_UP;
+    htim5.Init.Period = 0xFFFFFFFFu;
+    htim5.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+    htim5.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+    switch (mode) {
+    case CTL017_HALL_EDGES_X1:
+        enc.EncoderMode = TIM_ENCODERMODE_X1_TI1;
+        break;
+    case CTL017_HALL_EDGES_X2:
+        enc.EncoderMode = TIM_ENCODERMODE_TI1;
+        break;
+    default:
+        enc.EncoderMode = TIM_ENCODERMODE_TI12;
+        break;
+    }
+    enc.IC1Polarity = TIM_ICPOLARITY_RISING;
+    enc.IC1Selection = TIM_ICSELECTION_DIRECTTI;
+    enc.IC1Prescaler = TIM_ICPSC_DIV1;
+    enc.IC1Filter = BOARD_HALL_FILTER;
+    enc.IC2Polarity = TIM_ICPOLARITY_RISING;
+    enc.IC2Selection = TIM_ICSELECTION_DIRECTTI;
+    enc.IC2Prescaler = TIM_ICPSC_DIV1;
+    enc.IC2Filter = BOARD_HALL_FILTER;
+    if (HAL_TIM_Encoder_Init(&htim5, &enc) != HAL_OK) {
+        Error_Handler();
+    }
+    /* The counter keeps its value across a mode change; the monitor drops
+     * the reference on any change of the edge mode. */
+    (void)HAL_TIM_Encoder_Start(&htim5, TIM_CHANNEL_ALL);
+    tim5_mode = mode;
+}
+
+void HAL_TIM_Encoder_MspInit(TIM_HandleTypeDef *h)
+{
+    if (h->Instance != TIM5) {
+        return;
+    }
+    const board_pin_t a = BOARD_HALL_A;
+    const board_pin_t b = BOARD_HALL_B;
+    GPIO_InitTypeDef g = {0};
+    __HAL_RCC_TIM5_CLK_ENABLE();
+    enable_port_clock(a.port);
+    enable_port_clock(b.port);
+    g.Mode = GPIO_MODE_AF_PP;
+    g.Pull = BOARD_HALL_PULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Pin = a.pin;
+    g.Alternate = BOARD_HALL_A_AF;
+    HAL_GPIO_Init(a.port, &g);
+    g.Pin = b.pin;
+    g.Alternate = BOARD_HALL_B_AF;
+    HAL_GPIO_Init(b.port, &g);
+}
+
+/* ---- ADC1: current sense PC1 (IN7) and VREFINT ---------------------------- */
+#define ADC_FULL 4095u
+
+static void adc_init(void)
+{
+    hadc1.Instance = ADC1;
+    hadc1.Init.ClockPrescaler = ADC_CLOCK_ASYNC_DIV4;
+    hadc1.Init.Resolution = ADC_RESOLUTION_12B;
+    hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+    hadc1.Init.ScanConvMode = ADC_SCAN_DISABLE;
+    hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+    hadc1.Init.ContinuousConvMode = DISABLE;
+    hadc1.Init.NbrOfConversion = 1;
+    hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
+    hadc1.Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
+    if (HAL_ADC_Init(&hadc1) != HAL_OK) {
+        Error_Handler();
+    }
+    (void)HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED);
+}
+
+void HAL_ADC_MspInit(ADC_HandleTypeDef *h)
+{
+    if (h->Instance != ADC1) {
+        return;
+    }
+    const board_pin_t is = BOARD_ISENSE;
+    GPIO_InitTypeDef g = {0};
+    __HAL_RCC_ADC12_CLK_ENABLE();
+    enable_port_clock(is.port);
+    g.Pin = is.pin;
+    g.Mode = GPIO_MODE_ANALOG;
+    g.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(is.port, &g);
+}
+
+static bool adc_read(uint32_t channel, uint32_t *raw)
+{
+    ADC_ChannelConfTypeDef ch = {0};
+    ch.Channel = channel;
+    ch.Rank = ADC_REGULAR_RANK_1;
+    ch.SamplingTime = ADC_SAMPLETIME_47CYCLES_5;
+    ch.SingleDiff = ADC_SINGLE_ENDED;
+    ch.OffsetNumber = ADC_OFFSET_NONE;
+    if (HAL_ADC_ConfigChannel(&hadc1, &ch) != HAL_OK || HAL_ADC_Start(&hadc1) != HAL_OK ||
+        HAL_ADC_PollForConversion(&hadc1, 1) != HAL_OK) {
+        return false;
+    }
+    *raw = HAL_ADC_GetValue(&hadc1);
+    return true;
+}
+
+/* VDDA from VREFINT and its factory calibration, refreshed slowly. */
+static void vdda_update(void)
+{
+    uint32_t raw;
+    if (adc_read(ADC_CHANNEL_VREFINT, &raw) && raw != 0u) {
+        vdda_mv = __LL_ADC_CALC_VREFANALOG_VOLTAGE(raw, LL_ADC_RESOLUTION_12B);
+    }
+}
+
+static void analog_sample(ctl017_board_inputs_t *in)
+{
+    uint32_t raw;
+    in->isense_valid = adc_read(BOARD_ISENSE_ADC_CHANNEL, &raw);
+    in->isense_saturated = in->isense_valid && raw >= ADC_FULL;
+    in->isense_mv = in->isense_valid ? (uint16_t)(raw * vdda_mv / ADC_FULL) : 0u;
+#ifdef BOARD_SUPPLY_ADC_CHANNEL
+    in->supply_valid = adc_read(BOARD_SUPPLY_ADC_CHANNEL, &raw);
+    in->supply_saturated = in->supply_valid && raw >= ADC_FULL;
+    in->supply_mv = in->supply_valid ? (uint16_t)(raw * vdda_mv / ADC_FULL) : 0u;
+#else
+    in->supply_valid = false;
+    in->supply_saturated = false;
+    in->supply_mv = 0u;
+#endif
+}
+
+/* ---- IWDG: fed only by the control loop -------------------------------- */
+static void iwdg_init(void)
+{
+    hiwdg.Instance = IWDG;
+    hiwdg.Init.Prescaler = IWDG_PRESCALER_32; /* LSI 32 kHz / 32 = 1 kHz */
+    hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
+    hiwdg.Init.Reload = BOARD_IWDG_RELOAD_MS;
+    if (HAL_IWDG_Init(&hiwdg) != HAL_OK) {
+        Error_Handler();
+    }
+}
+
+/* Reset cause bits for 0x2300:02 (proposal, TODO(Evans) encoding):
+ * bit 0 pin, 1 brown-out, 2 software, 3 IWDG, 4 WWDG, 5 low power, 6 option byte. */
+static uint8_t read_reset_cause(void)
+{
+    uint8_t r = 0;
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST)) {
+        r |= 1u << 0;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST)) {
+        r |= 1u << 1;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST)) {
+        r |= 1u << 2;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST)) {
+        r |= 1u << 3;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST)) {
+        r |= 1u << 4;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST)) {
+        r |= 1u << 5;
+    }
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_OBLRST)) {
+        r |= 1u << 6;
+    }
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+    return r;
+}
+
+/* ---- Inputs and outputs ---------------------------------------------------- */
+static void sample_inputs(ctl017_board_inputs_t *in)
+{
+    in->hall_counter = __HAL_TIM_GET_COUNTER(&htim5);
+    for (unsigned k = 0; k < CTL017_NUM_STOPS; k++) {
+        in->stop_raw[k] = pin_read(&pin_stop[k], BOARD_STOP_ACTIVE_LOW != 0);
+    }
+    in->lower_limit_raw = pin_read(&pin_lower, BOARD_LIMIT_ACTIVE_LOW != 0);
+    in->upper_limit_raw = pin_read(&pin_upper, BOARD_LIMIT_ACTIVE_LOW != 0);
+    in->hall_supply_known = pin_hall_supply.port != NULL;
+    in->hall_supply_ok = pin_read(&pin_hall_supply, false);
+    in->motor_sense_known = pin_motor_sense.port != NULL;
+    in->motor_sense_ok = pin_read(&pin_motor_sense, false);
+    in->estop2_raw = pin_read(&pin_estop2, true);
+    for (unsigned i = 0; i < 3u; i++) {
+        in->spare_raw[i] = pin_read(&pin_spare[i], true);
+    }
+    analog_sample(in);
+}
+
+/* H-bridge: this image has no motion module, so the node never asks for
+ * drive. The function still maps a request so PR 4 only adds the PWM;
+ * until the pins are assigned nothing is driven. */
+static void hbridge_apply(const ctl017_drive_req_t *d)
+{
+    bool pins = pin_in_a.port != NULL && pin_in_b.port != NULL && pin_inh_a.port != NULL &&
+                pin_inh_b.port != NULL;
+    if (!pins || !d->enable || d->dir == 0) {
+        pin_write(&pin_inh_a, false);
+        pin_write(&pin_inh_b, false);
+        pin_write(&pin_in_a, false);
+        pin_write(&pin_in_b, false);
+        return;
+    }
+    /* MOTION STUB: PWM on the active IN pin is lane H (PR 4). Never reached
+     * in this image (ctl017_motion_none keeps enable false). */
+    pin_write(&pin_inh_a, false);
+    pin_write(&pin_inh_b, false);
+}
+
+static void aux_apply(const ctl017_aux_out_t *a, uint32_t now)
+{
+    bool light = a->light_on;
+#if BOARD_LIGHT_PWM_PERIOD_MS > 0u
+    /* Software PWM at the tick rate, coarse but enough for a work light. */
+    uint32_t ph = now % BOARD_LIGHT_PWM_PERIOD_MS;
+    light = light && (ph * 1000u / BOARD_LIGHT_PWM_PERIOD_MS) < a->light_duty_permille;
+#else
+    (void)now;
+#endif
+    pin_write(&pin_light, light);
+    pin_write(&pin_getac, a->getac_on == (BOARD_GETAC_ACTIVE_HIGH != 0));
+}
+
+/* LED: 1 Hz blink when the node runs, fast blink when it refused to start
+ * (configuration missing), 3 flashes when the HSE did not start. */
+static void led_apply(uint32_t now, bool hse)
+{
+    bool on;
+    if (node.init_result != CTL017_APP_OK) {
+        on = (now / 100u) % 2u == 0u;
+    } else if (!hse) {
+        uint32_t p = now % 2000u;
+        on = p < 600u && (p / 100u) % 2u == 0u;
+    } else {
+        on = (now / 500u) % 2u == 0u;
+    }
+    pin_write(&pin_led, on);
+}
+
+/* ---- 1 kHz tick ---------------------------------------------------------- */
+static volatile uint32_t tick_flag;
+
+void SysTick_Handler(void)
+{
+    HAL_IncTick();
+    tick_flag = 1u;
+}
+
+void Error_Handler(void)
+{
+    __disable_irq();
+    /* Outputs to their safe states, then wait for the watchdog. */
+    pin_write(&pin_inh_a, false);
+    pin_write(&pin_inh_b, false);
+    pin_write(&pin_in_a, false);
+    pin_write(&pin_in_b, false);
+    pin_write(&pin_light, false);
+    for (;;) {
+    }
+}
+
+int main(void)
+{
+    HAL_Init();
+    bool hse = clock_config();
+    gpio_init();
+    uint8_t cause = read_reset_cause();
+    fdcan_init();
+    adc_init();
+    vdda_update();
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.base_node_id = (uint8_t)BOARD_CO_BASE_NODE;
+    cfg.hb_producer_ms = (uint16_t)BOARD_CO_HB_MS;
+    cfg.hb_consumer_ms = (uint16_t)BOARD_CO_HBC_MS;
+    cfg.tpdo_inhibit_100us[0] = cfg.tpdo_inhibit_100us[1] = (uint16_t)BOARD_CO_INHIBIT_100US;
+    cfg.tpdo_event_ms[0] = cfg.tpdo_event_ms[1] = (uint16_t)BOARD_CO_EVENT_MS;
+    cfg.rpdo1_event_timer_ms = (uint16_t)BOARD_CO_RPDO1_MS;
+    cfg.product_code = BOARD_CO_PRODUCT;
+    cfg.revision = BOARD_CO_REVISION;
+    (void)ctl017_node_init(&node, &cfg, can_send, NULL, NULL, 32, HAL_GetTick());
+    node.status.reset_cause = cause;
+    tim5_init(CTL017_HALL_EDGES_X4);
+    iwdg_init();
+
+    for (;;) {
+        while (tick_flag == 0u) {
+            __WFI();
+        }
+        tick_flag = 0u;
+        uint32_t now = HAL_GetTick();
+        bool bo = can_bus_off(now);
+        can_poll(now);
+        uint8_t want = ctl017_app_params(&node.app)->mon.hall_edge_mode;
+        if (want != CTL017_HALL_EDGES_UNSET && want != tim5_mode) {
+            tim5_init(want);
+        }
+        if (now % 1000u == 0u) {
+            vdda_update();
+        }
+        sample_inputs(&inputs);
+        ctl017_node_step(&node, &inputs, bo, now);
+        hbridge_apply(ctl017_node_drive(&node));
+        aux_apply(ctl017_node_aux(&node), now);
+        led_apply(now, hse);
+        if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {
+            HAL_NVIC_SystemReset();
+        }
+        (void)HAL_IWDG_Refresh(&hiwdg);
+    }
+}
