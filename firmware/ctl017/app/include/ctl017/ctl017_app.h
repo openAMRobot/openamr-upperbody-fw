@@ -133,7 +133,7 @@ typedef struct {
     uint16_t tpdo_inhibit[2], tpdo_event[2];
     uint8_t n_map_rpdo[3], n_map_tpdo[2];
     uint32_t map_rpdo1[3], map_rpdo2[3], map_rpdo3[4], map_tpdo1[7], map_tpdo2[6];
-    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2300;
+    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2102, n_sub_2300;
     ctl017_status1_t st1;
     ctl017_status2_t st2;
     uint16_t faults;                 /* 0x2002 */
@@ -142,6 +142,13 @@ typedef struct {
     int32_t hall_count_raw;
     uint8_t reset_cause;
     uint32_t pdo_len_errors;
+    /* Monitor diagnostics 0x2300:04..09, filled by ctl017_node.c */
+    uint16_t mon_diag;
+    uint16_t mon_supply_mv;
+    uint32_t mon_hall_jumps;
+    uint32_t mon_seq_errors;
+    uint32_t mon_xcheck_errors;
+    uint32_t bus_off_events;
 #ifdef CTL017_PERMIT_OD
     uint8_t n_sub_permit;
     ctl017_permit_od_t permit_od;    /* RPDO3 landing area */

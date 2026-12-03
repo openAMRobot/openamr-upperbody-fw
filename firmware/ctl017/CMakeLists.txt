@@ -9,7 +9,14 @@ set(CTL017_APP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/ctl017_app.c
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/ctl017_od.c
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/lift_pdo.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/app/src/lift_motion_none.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/app/src/ctl017_node.c
   CACHE INTERNAL "")
+set(CTL017_MONITOR_SRC
+  ${CMAKE_CURRENT_SOURCE_DIR}/monitor/src/debounce.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/monitor/src/lift_monitor.c
+  CACHE INTERNAL "")
+set(CTL017_OUTPUTS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/outputs/src/aux_outputs.c CACHE INTERNAL "")
 
 if(CMAKE_CROSSCOMPILING)
   set(_kind OBJECT)
@@ -23,9 +30,17 @@ target_include_directories(ctl017_iface PUBLIC iface/include)
 add_library(ctl017_canopen ${_kind} ${CTL017_CANOPEN_SRC})
 target_include_directories(ctl017_canopen PUBLIC canopen/include)
 
+add_library(ctl017_monitor ${_kind} ${CTL017_MONITOR_SRC})
+target_include_directories(ctl017_monitor PUBLIC monitor/include)
+target_link_libraries(ctl017_monitor PUBLIC ctl017_iface)
+
+add_library(ctl017_outputs ${_kind} ${CTL017_OUTPUTS_SRC})
+target_include_directories(ctl017_outputs PUBLIC outputs/include)
+target_link_libraries(ctl017_outputs PUBLIC ctl017_iface)
+
 add_library(ctl017_app ${_kind} ${CTL017_APP_SRC})
 target_include_directories(ctl017_app PUBLIC app/include)
-target_link_libraries(ctl017_app PUBLIC ctl017_canopen ctl017_iface)
+target_link_libraries(ctl017_app PUBLIC ctl017_canopen ctl017_iface ctl017_monitor ctl017_outputs)
 
 if(CTL017_PERMIT_OD)
   if(CTL017_PERMIT_DEFS STREQUAL "")

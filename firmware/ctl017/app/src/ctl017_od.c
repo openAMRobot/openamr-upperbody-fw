@@ -15,7 +15,7 @@ static ctl017_app_t *app_of(co_node_t *co)
     return (ctl017_app_t *)co->ctx;
 }
 
-/* Lift parameters (0x2100, 0x2101): PRE-OPERATIONAL only (access type),
+/* Lift parameters (0x2100, 0x2101, 0x2102): PRE-OPERATIONAL only (access type),
  * and only if the lift owner's validator accepts the resulting set. Without
  * a validator nothing is writable: storage here never decides validity. */
 static uint32_t write_lift_param(co_node_t *co, const co_od_entry_t *e, uint32_t v)
@@ -133,7 +133,8 @@ _Static_assert(CTL017_PERMIT_OD_INDEX >= 0x2000 && CTL017_PERMIT_OD_INDEX <= 0x5
                    CTL017_PERMIT_OD_INDEX != 0x2000 && CTL017_PERMIT_OD_INDEX != 0x2001 &&
                    CTL017_PERMIT_OD_INDEX != 0x2002 && CTL017_PERMIT_OD_INDEX != 0x2010 &&
                    CTL017_PERMIT_OD_INDEX != 0x2011 && CTL017_PERMIT_OD_INDEX != 0x2100 &&
-                   CTL017_PERMIT_OD_INDEX != 0x2101 && CTL017_PERMIT_OD_INDEX != 0x2300,
+                   CTL017_PERMIT_OD_INDEX != 0x2101 && CTL017_PERMIT_OD_INDEX != 0x2102 &&
+                   CTL017_PERMIT_OD_INDEX != 0x2300,
                "permit index must be a free manufacturer index");
 _Static_assert(CTL017_PERMIT_COB_ID >= 0x081 && CTL017_PERMIT_COB_ID <= 0x57F &&
                    CTL017_PERMIT_COB_ID != 0x090 && CTL017_PERMIT_COB_ID != 0x190 &&
@@ -201,7 +202,8 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
     a->n_sub_2011 = 3;
     a->n_sub_2100 = CTL017_NUM_STOPS;
     a->n_sub_2101 = 32;
-    a->n_sub_2300 = 3;
+    a->n_sub_2102 = 10;
+    a->n_sub_2300 = 9;
     co_od_entry_t *e;
 
     /* ---- CiA 301 communication area ---- */
@@ -366,11 +368,47 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
         b.ok = false;
     }
 
+    /* Lift monitor parameters (volatile, 0 = not set, no defaults) */
+    add(&b, 0x2102, 0, U8, CO_A_CONST, false, &a->n_sub_2102, "Monitor parameters: highest sub-index", NULL);
+    {
+        ctl017_monitor_params_t *m = &c->mon;
+        const struct {
+            uint8_t type;
+            void *p;
+            const char *n;
+        } mp[] = {
+            {U8, &m->hall_edge_mode, "hall_edge_mode (1 x1, 2 x2, 4 x4)"},
+            {U8, &m->hall_direction, "hall_direction (1 up increments, 2 up decrements)"},
+            {U16, &m->hall_jump_max_counts, "hall_jump_max_counts (per 1 ms tick)"},
+            {U16, &m->isense_ma_per_v, "isense_ma_per_v"},
+            {U16, &m->isense_offset_mv, "isense_offset_mv"},
+            {U16, &m->isense_max_ma, "isense_max_ma"},
+            {U32, &m->supply_divider_x1000, "supply_divider_x1000"},
+            {U16, &m->supply_min_mv, "supply_min_mv"},
+            {U16, &m->supply_max_mv, "supply_max_mv"},
+            {U16, &m->supply_present_mv, "supply_present_mv"},
+        };
+        for (uint8_t i = 0; i < (uint8_t)(sizeof(mp) / sizeof(mp[0])); i++) {
+            e = add(&b, 0x2102, (uint8_t)(i + 1u), mp[i].type, CO_A_RW_PREOP, false, mp[i].p, mp[i].n,
+                    write_lift_param);
+            param(e, "lift owner (TODO(Evans))");
+        }
+        if (sizeof(mp) / sizeof(mp[0]) != a->n_sub_2102) {
+            b.ok = false;
+        }
+    }
+
     /* Diagnostics */
     add(&b, 0x2300, 0, U8, CO_A_CONST, false, &a->n_sub_2300, "Diagnostics: highest sub-index", NULL);
     add(&b, 0x2300, 1, I32, CO_A_RO, false, &a->hall_count_raw, "Hall count (raw)", NULL);
     add(&b, 0x2300, 2, U8, CO_A_RO, false, &a->reset_cause, "Reset cause (board port, TODO(Evans) encoding)", NULL);
     add(&b, 0x2300, 3, U32, CO_A_RO, false, &a->pdo_len_errors, "RPDO length errors", NULL);
+    add(&b, 0x2300, 4, U16, CO_A_RO, false, &a->mon_diag, "Monitor diagnostic flags", NULL);
+    add(&b, 0x2300, 5, U16, CO_A_RO, false, &a->mon_supply_mv, "Motor supply (mV, 0 unknown)", NULL);
+    add(&b, 0x2300, 6, U32, CO_A_RO, false, &a->mon_hall_jumps, "Hall count jumps", NULL);
+    add(&b, 0x2300, 7, U32, CO_A_RO, false, &a->mon_seq_errors, "Stop sequence errors", NULL);
+    add(&b, 0x2300, 8, U32, CO_A_RO, false, &a->mon_xcheck_errors, "Hall cross-check errors", NULL);
+    add(&b, 0x2300, 9, U32, CO_A_RO, false, &a->bus_off_events, "CAN bus-off events", NULL);
 
 #ifdef CTL017_PERMIT_OD
     build_permit(&b);

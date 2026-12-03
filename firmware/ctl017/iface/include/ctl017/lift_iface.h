@@ -136,6 +136,21 @@ typedef struct {
 /* Lift parameters (0x2100, 0x2101): storage only. Every value is a
  * TODO(Evans) parameter with no default; 0 means "not set". The lift owner
  * validates them; the application stores what the validator accepts. */
+/* Monitor parameters, object 0x2102 (PRE-OPERATIONAL, volatile, 0 = not
+ * set). TODO(Evans) for every value; there are no defaults. */
+typedef struct {
+    uint8_t hall_edge_mode;        /* 0x2102:01, CTL017_HALL_EDGES_* */
+    uint8_t hall_direction;        /* 0x2102:02, CTL017_HALL_DIR_* */
+    uint16_t hall_jump_max_counts; /* 0x2102:03, largest plausible count change per 1 ms tick */
+    uint16_t isense_ma_per_v;      /* 0x2102:04, motor current per volt at PC1 */
+    uint16_t isense_offset_mv;     /* 0x2102:05, PC1 voltage at zero current */
+    uint16_t isense_max_ma;        /* 0x2102:06, above this the reading is implausible */
+    uint32_t supply_divider_x1000; /* 0x2102:07, supply mV per input mV, times 1000 */
+    uint16_t supply_min_mv;        /* 0x2102:08, plausible supply range, low */
+    uint16_t supply_max_mv;        /* 0x2102:09, plausible supply range, high */
+    uint16_t supply_present_mv;    /* 0x2102:10, motor_power_present threshold on the analog supply */
+} ctl017_monitor_params_t;
+
 typedef struct {
     int32_t stop_pos_um[CTL017_NUM_STOPS]; /* 0x2100:01..03 */
     /* 0x2101:01..32 in this order (wire types in the OD document) */
@@ -171,6 +186,7 @@ typedef struct {
     bool homing_continue_to_stop0;
     bool stop_mode_brake;
     bool rereference_on_sensor;
+    ctl017_monitor_params_t mon;/* 0x2102:01..10, lift monitor (this PR) */
     uint32_t write_count;       /* +1 per accepted SDO write */
 } ctl017_lift_params_t;
 

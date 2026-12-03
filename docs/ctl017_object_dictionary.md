@@ -304,9 +304,26 @@ Access "rw (PRE-OP only)" is written as `rw` in the EDS; "rww (RPDO only)" is wr
 | 0x2101 | 30 | homing_continue_to_stop0 | BOOLEAN | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
 | 0x2101 | 31 | stop_mode_brake | BOOLEAN | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
 | 0x2101 | 32 | rereference_on_sensor | BOOLEAN | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
-| 0x2300 | 0 | Diagnostics: highest sub-index | UNSIGNED8 | const |  | 3 |
+| 0x2102 | 0 | Monitor parameters: highest sub-index | UNSIGNED8 | const |  | 10 |
+| 0x2102 | 1 | hall_edge_mode (1 x1, 2 x2, 4 x4) | UNSIGNED8 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 2 | hall_direction (1 up increments, 2 up decrements) | UNSIGNED8 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 3 | hall_jump_max_counts (per 1 ms tick) | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 4 | isense_ma_per_v | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 5 | isense_offset_mv | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 6 | isense_max_ma | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 7 | supply_divider_x1000 | UNSIGNED32 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 8 | supply_min_mv | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 9 | supply_max_mv | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2102 | 10 | supply_present_mv | UNSIGNED16 | rw (PRE-OP only) |  | TODO(Evans): lift owner (TODO(Evans)) |
+| 0x2300 | 0 | Diagnostics: highest sub-index | UNSIGNED8 | const |  | 9 |
 | 0x2300 | 1 | Hall count (raw) | INTEGER32 | ro |  | 0 |
 | 0x2300 | 2 | Reset cause (board port, TODO(Evans) encoding) | UNSIGNED8 | ro |  | 0 |
 | 0x2300 | 3 | RPDO length errors | UNSIGNED32 | ro |  | 0x00000000 |
+| 0x2300 | 4 | Monitor diagnostic flags | UNSIGNED16 | ro |  | 0x0000 |
+| 0x2300 | 5 | Motor supply (mV, 0 unknown) | UNSIGNED16 | ro |  | 0x0000 |
+| 0x2300 | 6 | Hall count jumps | UNSIGNED32 | ro |  | 0x00000000 |
+| 0x2300 | 7 | Stop sequence errors | UNSIGNED32 | ro |  | 0x00000000 |
+| 0x2300 | 8 | Hall cross-check errors | UNSIGNED32 | ro |  | 0x00000000 |
+| 0x2300 | 9 | CAN bus-off events | UNSIGNED32 | ro |  | 0x00000000 |
 
 <!-- END GENERATED OD TABLE -->

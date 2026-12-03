@@ -63,7 +63,7 @@ SupportedObjects=12
 12=0x1A01
 
 [ManufacturerObjects]
-SupportedObjects=8
+SupportedObjects=9
 1=0x2000
 2=0x2001
 3=0x2002
@@ -71,7 +71,8 @@ SupportedObjects=8
 5=0x2011
 6=0x2100
 7=0x2101
-8=0x2300
+8=0x2102
+9=0x2300
 
 [1000]
 ParameterName=Device type
@@ -1134,17 +1135,110 @@ AccessType=rw
 ; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
 PDOMapping=0
 
+[2102]
+ParameterName=Lift monitor parameters
+ObjectType=0x9
+SubNumber=11
+
+[2102sub0]
+ParameterName=Monitor parameters: highest sub-index
+ObjectType=0x7
+DataType=0x0005
+AccessType=const
+DefaultValue=10
+PDOMapping=0
+
+[2102sub1]
+ParameterName=hall_edge_mode (1 x1, 2 x2, 4 x4)
+ObjectType=0x7
+DataType=0x0005
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub2]
+ParameterName=hall_direction (1 up increments, 2 up decrements)
+ObjectType=0x7
+DataType=0x0005
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub3]
+ParameterName=hall_jump_max_counts (per 1 ms tick)
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub4]
+ParameterName=isense_ma_per_v
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub5]
+ParameterName=isense_offset_mv
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub6]
+ParameterName=isense_max_ma
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub7]
+ParameterName=supply_divider_x1000
+ObjectType=0x7
+DataType=0x0007
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub8]
+ParameterName=supply_min_mv
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102sub9]
+ParameterName=supply_max_mv
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
+[2102subA]
+ParameterName=supply_present_mv
+ObjectType=0x7
+DataType=0x0006
+AccessType=rw
+; DefaultValue: TODO(Evans), set by lift owner (TODO(Evans))
+PDOMapping=0
+
 [2300]
 ParameterName=Diagnostics
 ObjectType=0x9
-SubNumber=4
+SubNumber=10
 
 [2300sub0]
 ParameterName=Diagnostics: highest sub-index
 ObjectType=0x7
 DataType=0x0005
 AccessType=const
-DefaultValue=3
+DefaultValue=9
 PDOMapping=0
 
 [2300sub1]
@@ -1165,6 +1259,54 @@ PDOMapping=0
 
 [2300sub3]
 ParameterName=RPDO length errors
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00000000
+PDOMapping=0
+
+[2300sub4]
+ParameterName=Monitor diagnostic flags
+ObjectType=0x7
+DataType=0x0006
+AccessType=ro
+DefaultValue=0x0000
+PDOMapping=0
+
+[2300sub5]
+ParameterName=Motor supply (mV, 0 unknown)
+ObjectType=0x7
+DataType=0x0006
+AccessType=ro
+DefaultValue=0x0000
+PDOMapping=0
+
+[2300sub6]
+ParameterName=Hall count jumps
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00000000
+PDOMapping=0
+
+[2300sub7]
+ParameterName=Stop sequence errors
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00000000
+PDOMapping=0
+
+[2300sub8]
+ParameterName=Hall cross-check errors
+ObjectType=0x7
+DataType=0x0007
+AccessType=ro
+DefaultValue=0x00000000
+PDOMapping=0
+
+[2300sub9]
+ParameterName=CAN bus-off events
 ObjectType=0x7
 DataType=0x0007
 AccessType=ro

@@ -42,6 +42,7 @@ OBJECT_NAMES = {
     0x2011: ("AuxCommand", 0x9),
     0x2100: ("Stop positions", 0x8),
     0x2101: ("Lift parameters", 0x9),
+    0x2102: ("Lift monitor parameters", 0x9),
     0x2300: ("Diagnostics", 0x9),
 }
 MANDATORY = [0x1000, 0x1001, 0x1018]
