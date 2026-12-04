@@ -25,6 +25,7 @@
 #include "board_pins.h"
 #include "board_config.h"
 #include "ctl017/ctl017_node.h"
+#include "ctl017/lift_motion.h"
 #include "fake_hal.h"
 #include "test_util.h"
 
@@ -55,6 +56,7 @@ typedef struct {
 static event_t EV[MAX_EVENTS];
 static int NEV;
 static bool BASE_HB = true;
+static uint32_t HB_GAP_FROM = UINT32_MAX, HB_GAP_TO = UINT32_MAX; /* base heartbeat silent in [from, to) */
 
 static void at_frame(uint32_t at, uint16_t id, uint8_t dlc, const uint8_t *d)
 {
@@ -88,7 +90,7 @@ static __attribute__((unused)) void at_pin(uint32_t at, GPIO_TypeDef *port, uint
 
 static void on_tick(uint32_t now)
 {
-    if (BASE_HB && now % 100u == 0u) {
+    if (BASE_HB && now % 100u == 0u && !(now >= HB_GAP_FROM && now < HB_GAP_TO)) {
         uint8_t st = 0x05;
         fake_can_rx(0x700u + BOARD_CO_BASE_NODE, 1, &st);
     }
@@ -154,6 +156,26 @@ static const fake_frame_t *last_tx(uint16_t id)
     return NULL;
 }
 
+static int count_tx_between(uint16_t id, uint32_t from, uint32_t to)
+{
+    int n = 0;
+    for (int i = 0; i < fake.ntx; i++) {
+        n += fake.tx[i].id == id && fake.tx[i].tick >= from && fake.tx[i].tick < to;
+    }
+    return n;
+}
+
+/* Last frame with that ID sent before tick `before`. */
+static const fake_frame_t *last_tx_before(uint16_t id, uint32_t before)
+{
+    for (int i = fake.ntx - 1; i >= 0; i--) {
+        if (fake.tx[i].id == id && fake.tx[i].tick < before) {
+            return &fake.tx[i];
+        }
+    }
+    return NULL;
+}
+
 static int count_tx(uint16_t id, uint8_t first_byte)
 {
     int n = 0;
@@ -168,6 +190,7 @@ static void prepare(void)
     fake_hal_reset();
     NEV = 0;
     BASE_HB = true;
+    HB_GAP_FROM = HB_GAP_TO = UINT32_MAX;
     fake.on_tick = on_tick;
 }
 
@@ -295,6 +318,62 @@ static void can_exchange(void)
     CHECK(count_tx(ID_HB, 0x05) > 0);
     /* No motion in this image: no half-bridge pin was ever configured. */
     CHECK(fake_hal_find("Error_Handler", 0) < 0);
+}
+
+/* Exchange through the real object dictionary and app on the board path
+ * (supplement of 4 Dec): boot-up, no PDOs in PRE-OPERATIONAL, PDOs in
+ * OPERATIONAL, lift motion (RPDO1 0x210 MOVE_TO_STOP) unavailable, aux
+ * requests on RPDO2 0x310 reported in TPDO2 0x290 byte 7, fallback to
+ * light off / Getac on when the base heartbeat goes stale, and a fresh
+ * RPDO2 needed after recovery. */
+static void exchange_contract(void)
+{
+    prepare();
+    uint32_t t = at_params(10);           /* PRE-OP: SDO only */
+    uint32_t op = t + 300;
+    at_nmt(op, 0x01);                     /* OPERATIONAL */
+    uint8_t mv[3] = {1, CTL017_OP_MOVE_TO_STOP, 1};
+    at_frame(op + 100, ID_RPDO1, 3, mv);
+    uint8_t a_on[3] = {1, 40, 0};         /* light on 40 %, Getac off */
+    at_frame(op + 200, ID_RPDO2, 3, a_on);
+    uint32_t gap = op + 500;              /* base heartbeat stops */
+    HB_GAP_FROM = gap;
+    HB_GAP_TO = gap + 1000;               /* and comes back */
+    uint32_t back = gap + 1000;
+    at_frame(back + 300, ID_RPDO2, 3, a_on); /* fresh request after recovery */
+    CHECK_EQ(run_board(back + 600), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+
+    /* Boot-up 0x710 [00] first, before anything else from the node. */
+    CHECK(fake.ntx > 0 && fake.tx[0].id == ID_HB && fake.tx[0].data[0] == 0x00);
+    /* PRE-OPERATIONAL: heartbeats 0x7F, SDO answers, no PDOs. */
+    CHECK(count_tx_between(ID_SDO_TX, 0, op) > 0);
+    CHECK_EQ(count_tx_between(ID_TPDO1, 0, op), 0);
+    CHECK_EQ(count_tx_between(ID_TPDO2, 0, op), 0);
+    const fake_frame_t *hb = last_tx_before(ID_HB, op);
+    CHECK(hb != NULL && hb->data[0] == 0x7F);
+    /* OPERATIONAL: TPDO1 and TPDO2 flow, heartbeat 0x05. */
+    CHECK(count_tx_between(ID_TPDO1, op, op + 100) > 0);
+    CHECK(count_tx_between(ID_TPDO2, op, op + 100) > 0);
+    hb = last_tx_before(ID_HB, op + 300);
+    CHECK(hb != NULL && hb->data[0] == 0x05);
+    /* Lift motion stays unavailable. */
+    const fake_frame_t *s1 = last_tx_before(ID_TPDO1, op + 200);
+    CHECK(s1 != NULL);
+    CHECK_EQ(s1->data[5], 1);
+    CHECK_EQ(s1->data[6], CTL017_RESULT_NOT_AVAILABLE);
+    /* Aux request applied and reported. */
+    const fake_frame_t *s2 = last_tx_before(ID_TPDO2, gap);
+    CHECK(s2 != NULL && (s2->data[7] & 0x06u) == CTL017_AUX_LIGHT_ON);
+    /* Heartbeat stale: light off, Getac on. */
+    s2 = last_tx_before(ID_TPDO2, back);
+    CHECK(s2 != NULL && (s2->data[7] & 0x06u) == CTL017_AUX_GETAC_EN);
+    /* Heartbeat back, no fresh RPDO2 yet: still the fallback. */
+    s2 = last_tx_before(ID_TPDO2, back + 290);
+    CHECK(s2 != NULL && (s2->data[7] & 0x06u) == CTL017_AUX_GETAC_EN);
+    /* Fresh request applied. */
+    s2 = last_tx(ID_TPDO2);
+    CHECK(s2 != NULL && (s2->data[7] & 0x06u) == CTL017_AUX_LIGHT_ON);
 }
 
 /* A reset command over NMT goes through HAL_NVIC_SystemReset. */
@@ -425,6 +504,7 @@ int main(void)
     ISOLATED(startup_hse_fallback);
     ISOLATED(tim5_reinit_on_edge_mode);
     ISOLATED(can_exchange);
+    ISOLATED(exchange_contract);
     ISOLATED(nmt_reset);
 #ifdef BOARD_PROFILE_MONITOR_FIXTURE
     ISOLATED(fixture_no_assigned_pins);
