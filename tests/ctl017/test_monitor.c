@@ -73,6 +73,20 @@ static const ctl017_monitor_view_t *V(void)
     return ctl017_monitor_view(&M);
 }
 
+/* ---- Reference contract (docs/ctl017-monitor.md section 1.2.1) ---------- */
+
+/* Takes a qualifying reference at L1000 going up and checks it. */
+static void qualify_at_l1000_up(void)
+{
+    IN.stop_raw[0] = false;
+    run(20);
+    move(30);
+    IN.stop_raw[0] = true;
+    move(10);
+    CHECK(V()->position_valid);
+    CHECK_EQ(V()->faults, 0);
+}
+
 static void test_debounce(void)
 {
     ctl017_debounce_t d;
@@ -142,6 +156,9 @@ static void test_unconfigured_never_valid(void)
     CHECK(!ctl017_monitor_hall_config_complete(&P));
 }
 
+/* Was "static reference at start". Since the U21-3 reference contract a
+ * sensor already active at start-up is no reference: the position needs a
+ * qualifying mark (leave the sensor, come back onto it with Hall motion). */
 static void test_static_reference_at_start(void)
 {
     cfg_complete();
@@ -152,8 +169,15 @@ static void test_static_reference_at_start(void)
     CHECK(!V()->position_valid);
     run(10);
     CHECK(V()->inputs_settled);
+    CHECK(!V()->position_valid);
+    IN.stop_raw[1] = false;
+    move(-20);
+    IN.stop_raw[1] = true;
+    move(20);
+    run(200);
     CHECK(V()->position_valid);
-    CHECK_EQ(V()->position_um, 275000);
+    /* Mark at the debounced edge (6th count), then 14 more counts up. */
+    CHECK_EQ(V()->position_um, 275000 + 14 * 100);
     CHECK_EQ(V()->at_stop_id, 1);
     CHECK_EQ(V()->inputs & 0x7, CTL017_IN_STOP1);
     CHECK(V()->inputs & CTL017_IN_HALL_SUPPLY);
@@ -205,8 +229,7 @@ static void test_xcheck_failure_raises_f02(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
     CHECK(V()->position_valid);
     IN.stop_raw[0] = false;
     move(1000); /* 100 mm short of L1175 */
@@ -273,8 +296,7 @@ static void test_two_stops_active_f09(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
     CHECK(V()->position_valid);
     IN.stop_raw[2] = true;
     run(3); /* shorter than debounce: nothing */
@@ -354,8 +376,7 @@ static void test_hall_jump(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
     CHECK(V()->position_valid);
     IN.hall_counter += 21; /* above hall_jump_max_counts in one tick */
     run(1);
@@ -363,7 +384,7 @@ static void test_hall_jump(void)
     CHECK(V()->diag & CTL017_DIAG_HALL_JUMP);
     CHECK_EQ(M.hall_jumps, 1);
     CHECK(!V()->position_valid);
-    CHECK_EQ(V()->hall_count, 21); /* the count is kept for diagnostics */
+    CHECK_EQ(V()->hall_count, 40 + 21); /* the count is kept for diagnostics */
     /* Exactly the limit is accepted. */
     CHECK_EQ(ctl017_monitor_clear_faults(&M), 0);
     IN.hall_counter += 20;
@@ -375,8 +396,8 @@ static void test_hall_noise_dither(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
+    run(200);
     int32_t p = V()->position_um;
     /* Back-and-forth single counts (vibration at an edge) never jump. */
     for (int i = 0; i < 500; i++) {
@@ -415,11 +436,15 @@ static void test_direction_parameter(void)
     cfg_complete();
     P.mon.hall_direction = CTL017_HALL_DIR_UP_DEC;
     start();
-    IN.stop_raw[0] = true;
     run(20);
-    move(-100); /* counter decreases = lift goes up */
+    move(-30); /* counter decreases = lift goes up: qualifying mark at L1000 */
+    IN.stop_raw[0] = true;
+    move(-6);
     CHECK(V()->position_valid);
-    CHECK_EQ(V()->hall_count, 100);
+    CHECK_EQ(V()->position_um, 100000);
+    move(-100);
+    CHECK(V()->position_valid);
+    CHECK_EQ(V()->hall_count, 136);
     CHECK_EQ(V()->position_um, 100000 + 100 * 100);
     CHECK_EQ(V()->last_dir, 1);
 }
@@ -428,8 +453,7 @@ static void test_config_change_unreferences(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
     CHECK(V()->position_valid);
     P.hall_nm_per_count = 50000;
     run(1);
@@ -440,8 +464,8 @@ static void test_hall_supply(void)
 {
     cfg_complete();
     start();
-    IN.stop_raw[0] = true;
-    run(20);
+    qualify_at_l1000_up(); /* U21-3: a reference needs a qualifying mark */
+    run(200);             /* standstill */
     CHECK(V()->position_valid);
     /* Supply lost at standstill: no fault, but no position. */
     IN.hall_supply_ok = false;
@@ -620,6 +644,183 @@ static void test_random_inputs_no_crash(void)
     CHECK(1);
 }
 
+static void test_stationary_edge_no_reference(void)
+{
+    cfg_complete();
+    start();
+    run(20);
+    CHECK(V()->inputs_settled);
+    IN.stop_raw[1] = true; /* contact change, no Hall count */
+    run(50);
+    CHECK(!V()->position_valid);
+    CHECK_EQ(V()->at_stop_id, CTL017_STOP_NONE);
+    /* Moving away and stopping, then a stationary edge: still nothing. */
+    IN.stop_raw[1] = false;
+    move(30);
+    run(500);
+    CHECK(!V()->moving);
+    IN.stop_raw[1] = true;
+    run(50);
+    CHECK(!V()->position_valid);
+}
+
+static void test_stationary_chatter_no_reference(void)
+{
+    cfg_complete();
+    start();
+    run(20);
+    for (int i = 0; i < 400; i++) {
+        IN.stop_raw[i % 3 == 2 ? 2 : 0] = ((i / 7) & 1) != 0; /* slow and fast toggles */
+        run(1 + (uint32_t)(i % 11));
+        CHECK(!V()->position_valid);
+    }
+    /* Single-count dither (vibration) is no movement evidence either. */
+    IN.stop_raw[0] = false;
+    IN.stop_raw[2] = false;
+    run(20);
+    for (int i = 0; i < 60; i++) {
+        IN.hall_counter += (i & 1) ? (uint32_t)-1 : 1u;
+        IN.stop_raw[0] = (i >= 20);
+        run(1);
+    }
+    CHECK(!V()->position_valid);
+}
+
+static void test_static_sensor_at_start_no_reference(void)
+{
+    cfg_complete();
+    start();
+    IN.stop_raw[1] = true;
+    run(30);
+    CHECK(V()->inputs_settled);
+    CHECK(!V()->position_valid);
+    CHECK_EQ(V()->at_stop_id, CTL017_STOP_NONE);
+}
+
+/* After clearing the fault the position stays invalid, a stationary edge
+ * does not bring it back, and a fresh qualifying mark does. */
+static void check_needs_fresh_mark(void)
+{
+    CHECK_EQ(ctl017_monitor_clear_faults(&M), 0);
+    run(20);
+    CHECK_EQ(V()->faults, 0);
+    CHECK(!V()->position_valid);
+    IN.stop_raw[0] = false;
+    IN.stop_raw[1] = false;
+    IN.stop_raw[2] = false;
+    run(20);
+    IN.stop_raw[1] = true; /* stationary */
+    run(20);
+    CHECK(!V()->position_valid);
+    IN.stop_raw[1] = false;
+    run(20);
+    move(-30);
+    IN.stop_raw[0] = true; /* going down onto L1000 */
+    move(-10);
+    CHECK(V()->position_valid);
+    CHECK_EQ(V()->faults, 0);
+    CHECK(V()->position_um < 100000 && V()->position_um > 100000 - 1000);
+}
+
+static void test_f09_clear_needs_fresh_mark(void)
+{
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    IN.stop_raw[1] = true;
+    run(10);
+    CHECK(V()->faults & CTL017_FAULT_F09_STOP_SENSORS);
+    CHECK(!V()->position_valid);
+    IN.stop_raw[1] = false;
+    run(10);
+    check_needs_fresh_mark();
+}
+
+static void test_f01_clear_needs_fresh_mark(void)
+{
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    IN.lower_limit_raw = true;
+    IN.upper_limit_raw = true;
+    run(10);
+    CHECK(V()->faults & CTL017_FAULT_F01_END_SWITCHES);
+    CHECK(!V()->position_valid);
+    IN.lower_limit_raw = false;
+    IN.upper_limit_raw = false;
+    run(10);
+    check_needs_fresh_mark();
+}
+
+static void test_f05_clear_needs_fresh_mark(void)
+{
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    ctl017_monitor_set_driving(&M, true);
+    IN.hall_supply_ok = false;
+    run(10);
+    CHECK(V()->faults & CTL017_FAULT_F05_HALL_SUPPLY);
+    ctl017_monitor_set_driving(&M, false);
+    IN.hall_supply_ok = true;
+    run(10);
+    check_needs_fresh_mark();
+}
+
+static void test_f02_paths_need_fresh_mark(void)
+{
+    /* Count jump. */
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    IN.hall_counter += 50u;
+    run(1);
+    CHECK(V()->faults & CTL017_FAULT_F02_HALL);
+    run(200);
+    check_needs_fresh_mark();
+    /* Impossible stop sequence. */
+    start();
+    qualify_at_l1000_up();
+    IN.stop_raw[0] = false;
+    move(30);
+    IN.stop_raw[2] = true;
+    move(10);
+    CHECK(V()->diag & CTL017_DIAG_STOP_SEQUENCE);
+    IN.stop_raw[2] = false;
+    run(200);
+    check_needs_fresh_mark();
+    /* Cross-check failure. */
+    start();
+    qualify_at_l1000_up();
+    IN.stop_raw[0] = false;
+    move(1000);
+    IN.stop_raw[1] = true;
+    move(10);
+    CHECK(V()->diag & CTL017_DIAG_XCHECK);
+    run(200);
+    check_needs_fresh_mark();
+}
+
+static void test_supply_loss_and_config_change_need_fresh_mark(void)
+{
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    IN.hall_supply_ok = false; /* at standstill: no fault, no position */
+    run(200);
+    CHECK(!V()->position_valid);
+    IN.hall_supply_ok = true;
+    run(10);
+    check_needs_fresh_mark();
+    start();
+    qualify_at_l1000_up();
+    P.mon.hall_edge_mode = CTL017_HALL_EDGES_X2;
+    run(1);
+    P.mon.hall_edge_mode = CTL017_HALL_EDGES_X4;
+    run(200);
+    check_needs_fresh_mark();
+}
+
 int main(void)
 {
     RUN(test_debounce);
@@ -647,5 +848,13 @@ int main(void)
     RUN(test_params_valid);
     RUN(test_ain_limits);
     RUN(test_random_inputs_no_crash);
+    RUN(test_stationary_edge_no_reference);
+    RUN(test_stationary_chatter_no_reference);
+    RUN(test_static_sensor_at_start_no_reference);
+    RUN(test_f09_clear_needs_fresh_mark);
+    RUN(test_f01_clear_needs_fresh_mark);
+    RUN(test_f05_clear_needs_fresh_mark);
+    RUN(test_f02_paths_need_fresh_mark);
+    RUN(test_supply_loss_and_config_change_need_fresh_mark);
     TEST_MAIN_END();
 }

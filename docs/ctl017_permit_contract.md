@@ -78,7 +78,7 @@ Whatever the choice: when the boot identity changes, a permit seen before the re
 Whatever the choice: any value other than the agreed "permit" code is no permit.
 
 ### 4.6 Reason codes
-The base controller knows why the permit is missing (base moving, arm not stowed, fault, inhibit, boot). CTL-017 copies the reason into its status so the operator sees why a command was refused. The table belongs in I8 next to the BaseAuxStatus reason requested by the platform lead. 0 is UNKNOWN.
+The base controller knows why the permit is missing (base moving, an arm not STOWED, fault, inhibit, boot). The rule is STOWED only: CARRY is no permitted pose, and there is no automatic resume after STOP. CTL-017 copies the reason into its status so the operator sees why a command was refused. The table belongs in I8 next to the BaseAuxStatus reason requested by the platform lead. 0 is UNKNOWN.
 
 ## 5. Behaviour of the CANopen layer (this branch)
 
