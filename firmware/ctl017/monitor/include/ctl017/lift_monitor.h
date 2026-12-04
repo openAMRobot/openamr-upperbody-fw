@@ -45,6 +45,14 @@ extern "C" {
 #define CTL017_HALL_DIR_UP_INC  1u /* the counter increases while the lift goes up */
 #define CTL017_HALL_DIR_UP_DEC  2u /* the counter decreases while the lift goes up */
 
+/* Reference contract (docs/ctl017-monitor.md 1.2.1): a stop-sensor edge
+ * is a reference mark only if, at the debounced edge, the Hall count moved
+ * at least this many counts in one direction since the last reversal and
+ * the last count change lies within the standstill window. Firmware design
+ * value that rejects single-count dither; TODO(Evans): confirm against the
+ * DOLD Hall resolution and the debounce time. */
+#define CTL017_REF_MIN_RUN_COUNTS 3u
+
 /* Motor current value when no plausible measurement exists. */
 #define CTL017_CURRENT_INVALID  0xFFFFu
 
@@ -136,6 +144,9 @@ typedef struct {
     int32_t win_start_count;
     bool driving;                     /* set by the motion module */
     uint32_t hall_jumps, seq_errors, xcheck_errors;
+    uint32_t run_counts;              /* Hall counts in last_dir since the last reversal */
+    uint32_t unqualified_edges;       /* stop edges without movement evidence */
+    uint32_t now_ms;                  /* time of the current step */
     ctl017_monitor_view_t v;
 } ctl017_monitor_t;
 
@@ -146,8 +157,11 @@ void ctl017_monitor_init(ctl017_monitor_t *m, const ctl017_lift_params_t *lp, ui
 void ctl017_monitor_step(ctl017_monitor_t *m, const ctl017_board_inputs_t *in, uint32_t now_ms);
 const ctl017_monitor_view_t *ctl017_monitor_view(const ctl017_monitor_t *m);
 /* CLEAR_FAULT for the monitor faults: clears each fault whose condition is
- * gone. Returns the monitor faults that remain. Never re-references. */
+ * gone. Returns the monitor faults that remain. Never re-references: if any
+ * monitor fault was latched the reference is dropped. */
 uint16_t ctl017_monitor_clear_faults(ctl017_monitor_t *m);
+/* True if a stop edge at this step would qualify as a reference mark. */
+bool ctl017_monitor_edge_qualifies(const ctl017_monitor_t *m);
 /* Lets the motion module raise F05 while it drives (Hall supply lost while
  * moving is also detected from the Hall activity alone). */
 void ctl017_monitor_set_driving(ctl017_monitor_t *m, bool driving);

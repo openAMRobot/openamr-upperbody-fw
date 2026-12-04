@@ -34,22 +34,34 @@ Code 13 is a proposal (TODO(Evans) with D11). A received move is never silently 
 
 - The Hall count comes from TIM5 (32 bits, extended in software, wrap-safe). Direction from `hall_direction`, edges from `hall_edge_mode`.
 - The position is valid only when all of these hold: the Hall configuration is complete (edge mode, direction, nm per count, jump limit, three increasing stop positions), the Hall supply is reported good, no monitor fault is latched, and a reference mark has been taken.
-- Reference marks: at start-up, if exactly one stop sensor is active once the inputs have settled, that stop's position is the reference. Otherwise the first debounced activation edge of a stop sensor sets the reference, at `stop_pos_um[k]` plus `sensor_edge_offset_up_um` or `_down_um` depending on the direction of the last Hall change.
-- With a reference, each later stop edge is a cross-check: if the position differs from the mark by more than `xcheck_tol_um`, F02 is raised and the position becomes invalid. Within tolerance, the reference is renewed only when `rereference_on_sensor` = 1.
+- Reference marks: see the reference contract in 1.2.1. A stop sensor that is already active at start-up is not a reference.
+- With a reference, each later qualifying stop edge is a cross-check: if the position differs from the mark by more than `xcheck_tol_um`, F02 is raised and the position becomes invalid. Within tolerance, the reference is renewed only when `rereference_on_sensor` = 1. A non-qualifying edge is neither a cross-check nor a new reference; it is counted for diagnostics only.
 - A change of the Hall scale, direction or edge mode drops the reference.
 - `at_stop`: position valid, not moving, the stop sensor active and within `stop_tol_um` of the stop.
 - Velocity: Hall count over 100 ms, in 0.1 mm/s; 0 without a complete config. `moving` = a Hall change within `standstill_quiet_ms` (100 ms if unset).
+
+### 1.2.1 Reference contract (answers review item U21-3)
+
+1. A reference needs a directional edge with Hall movement. A debounced activation edge of stop sensor k is a reference mark only if, at that edge, the Hall count has moved at least `CTL017_REF_MIN_RUN_COUNTS` (3) counts in one direction since the last reversal, and the last count change is within the standstill window (`standstill_quiet_ms`, 100 ms if unset). The mark is `stop_pos_um[k]` plus `sensor_edge_offset_up_um` or `_down_um` for that direction.
+2. A stationary transition is never a reference. A sensor that changes while the Hall count stands still, a sensor already active at start-up, and a chattering contact (including chatter together with single-count Hall dither) create no reference and no cross-check. A wiring or contact change is never motion evidence.
+3. Every position-invalidating fault clears the reference: F01, F02 (count jump, impossible stop sequence, cross-check failure), F05 and F09. Clearing the fault (CLEAR_FAULT) never restores the old reference; the position stays invalid until a new qualifying mark (rule 1).
+4. The same holds without a fault for a Hall supply loss at standstill and for a change of the Hall scale, direction or edge mode.
+5. `CTL017_REF_MIN_RUN_COUNTS` is a firmware design value that rejects single-count dither. TODO(Evans): confirm it against the DOLD Hall resolution and the sensor debounce time.
+
+Tests: `tests/ctl017/test_monitor.c` (`test_stationary_edge_no_reference`, `test_stationary_chatter_no_reference`, `test_static_sensor_at_start_no_reference`, `test_f09_clear_needs_fresh_mark`, `test_f01_clear_needs_fresh_mark`, `test_f05_clear_needs_fresh_mark`, `test_f02_paths_need_fresh_mark`, `test_supply_loss_and_config_change_need_fresh_mark`), `tests/ctl017/test_node.c` (`test_stationary_edge_no_position_on_the_wire`) and the vcan test `test_stationary_edge_no_reference`.
+
+In practice the lift gets its reference when it is moved onto a stop sensor. In rc.2 the node does not move the lift, so the position stays invalid unless the lift is moved by other means; homing is lane H.
 
 ### 1.3 Faults raised by the monitor
 
 | Fault | Condition | Clear |
 |---|---|---|
 | F09 | two or more stop sensors active (debounced) | when fewer than two are active |
-| F02 | stop sequence impossible (a sensor skipped, or a sensor that contradicts the Hall direction), Hall count jump above `hall_jump_max_counts` in one tick, or cross-check failure | always clearable (it is an event); the position stays invalid until the next reference mark |
+| F02 | stop sequence impossible (a sensor skipped, or a sensor that contradicts the Hall direction), Hall count jump above `hall_jump_max_counts` in one tick, or cross-check failure | always clearable (it is an event); the position stays invalid until the next qualifying reference mark |
 | F01 | both end switches active (only when `end_switches_wired`) | when not both are active |
 | F05 | Hall supply lost while the Hall count changes or the motion module drives | when the supply is good |
 
-Each fault drops the position. A Hall supply loss at standstill drops the position without a fault. The last cause of F02 is in `0x2300:04` (bits 8 to 10); counters are in `0x2300:06..08`. The EMCY and error-register behaviour is the one of #17 (`0xFF0n`, bit 7).
+Each fault drops the position and the reference; clearing it never restores them (1.2.1). A Hall supply loss at standstill drops the position without a fault. The last cause of F02 is in `0x2300:04` (bits 8 to 10); counters are in `0x2300:06..08`. The EMCY and error-register behaviour is the one of #17 (`0xFF0n`, bit 7).
 
 ### 1.4 Current and supply
 
