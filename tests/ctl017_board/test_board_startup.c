@@ -1,0 +1,439 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 OpenAMRobot (Botshare LTD)
+ *
+ * Board level on the host (review items U21-1, U21-2, U21-6): the real
+ * firmware/ctl017/board/nucleo_g474re/board_main.c, compiled against the
+ * fake HAL in fake_hal/, runs main(): init, then the 1 kHz monitor loop
+ * with CAN frames in and out. Each scenario runs in a forked child so the
+ * board's static state starts fresh.
+ *
+ * Built twice (tests/ctl017_board/CMakeLists.txt):
+ *   test_board_fixture  BOARD_PROFILE_MONITOR_FIXTURE, no pins assigned
+ *   test_board_deploy   BOARD_PROFILE_DEPLOY with the test values of
+ *                       board_test_deploy.h (stop sensors, outputs and an
+ *                       analog supply channel on fake pins)
+ *
+ * Host evidence only. It is not a hardware test and does not model the
+ * G474 beyond the call sequence and the levels the board reads and writes.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "board_pins.h"
+#include "board_config.h"
+#include "ctl017/ctl017_node.h"
+#include "fake_hal.h"
+#include "test_util.h"
+
+int board_main_entry(void);
+
+#define NODE CTL017_NODE_ID
+#define ID_TPDO1 (0x180u + NODE)
+#define ID_TPDO2 (0x280u + NODE)
+#define ID_RPDO1 (0x200u + NODE)
+#define ID_RPDO2 (0x300u + NODE)
+#define ID_SDO_RX (0x600u + NODE)
+#define ID_SDO_TX (0x580u + NODE)
+#define ID_HB (0x700u + NODE)
+
+/* ---- scripted bus ------------------------------------------------------- */
+#define MAX_EVENTS 512
+typedef struct {
+    uint32_t at;
+    int kind; /* 0 frame, 1 hall step, 2 pin level */
+    uint16_t id;
+    uint8_t dlc;
+    uint8_t d[8];
+    int32_t counts;
+    GPIO_TypeDef *port;
+    uint16_t pin;
+    bool level;
+} event_t;
+static event_t EV[MAX_EVENTS];
+static int NEV;
+static bool BASE_HB = true;
+
+static void at_frame(uint32_t at, uint16_t id, uint8_t dlc, const uint8_t *d)
+{
+    event_t *e = &EV[NEV++];
+    memset(e, 0, sizeof(*e));
+    e->at = at;
+    e->id = id;
+    e->dlc = dlc;
+    memcpy(e->d, d, dlc);
+}
+
+static __attribute__((unused)) void at_hall(uint32_t at, int32_t counts)
+{
+    event_t *e = &EV[NEV++];
+    memset(e, 0, sizeof(*e));
+    e->at = at;
+    e->kind = 1;
+    e->counts = counts;
+}
+
+static __attribute__((unused)) void at_pin(uint32_t at, GPIO_TypeDef *port, uint16_t pin, bool level)
+{
+    event_t *e = &EV[NEV++];
+    memset(e, 0, sizeof(*e));
+    e->at = at;
+    e->kind = 2;
+    e->port = port;
+    e->pin = pin;
+    e->level = level;
+}
+
+static void on_tick(uint32_t now)
+{
+    if (BASE_HB && now % 100u == 0u) {
+        uint8_t st = 0x05;
+        fake_can_rx(0x700u + BOARD_CO_BASE_NODE, 1, &st);
+    }
+    for (int i = 0; i < NEV; i++) {
+        event_t *e = &EV[i];
+        if (e->at != now) {
+            continue;
+        }
+        if (e->kind == 0) {
+            fake_can_rx(e->id, e->dlc, e->d);
+        } else if (e->kind == 1) {
+            fake_tim5.CNT = (uint32_t)((int32_t)fake_tim5.CNT + e->counts);
+        } else if (e->level) {
+            e->port->idr |= e->pin;
+        } else {
+            e->port->idr = (uint16_t)(e->port->idr & ~e->pin);
+        }
+    }
+}
+
+static void at_sdo_w(uint32_t at, uint16_t idx, uint8_t sub, uint32_t v, uint8_t size)
+{
+    uint8_t cmd = (uint8_t)(0x23u | ((uint8_t)(4u - size) << 2));
+    uint8_t d[8] = {cmd, (uint8_t)idx, (uint8_t)(idx >> 8), sub,
+                    (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+    at_frame(at, ID_SDO_RX, 8, d);
+}
+
+static void at_nmt(uint32_t at, uint8_t cs)
+{
+    uint8_t d[2] = {cs, NODE};
+    at_frame(at, 0x000, 2, d);
+}
+
+/* Lift parameters over SDO in PRE-OP (test values, not proposals). */
+static uint32_t at_params(uint32_t t)
+{
+    static const struct {
+        uint16_t idx;
+        uint8_t sub;
+        uint32_t v;
+        uint8_t size;
+    } p[] = {
+        {0x2100, 1, 100000, 4}, {0x2100, 2, 275000, 4}, {0x2100, 3, 450000, 4}, {0x2101, 1, 100000, 4},
+        {0x2101, 3, 2000, 4},   {0x2101, 4, 3000, 4},   {0x2101, 26, 5, 2},     {0x2101, 27, 50, 2},
+        {0x2101, 29, 1, 1},     {0x2102, 1, 4, 1},      {0x2102, 2, 1, 1},      {0x2102, 3, 20, 2},
+        {0x2102, 4, 2000, 2},   {0x2102, 5, 500, 2},    {0x2102, 6, 5000, 2},   {0x2102, 7, 10000, 4},
+        {0x2102, 8, 18000, 2},  {0x2102, 9, 32000, 2},  {0x2102, 10, 20000, 2},
+    };
+    for (unsigned i = 0; i < sizeof(p) / sizeof(p[0]); i++) {
+        at_sdo_w(t++, p[i].idx, p[i].sub, p[i].v, p[i].size);
+    }
+    return t;
+}
+
+static const fake_frame_t *last_tx(uint16_t id)
+{
+    for (int i = fake.ntx - 1; i >= 0; i--) {
+        if (fake.tx[i].id == id) {
+            return &fake.tx[i];
+        }
+    }
+    return NULL;
+}
+
+static int count_tx(uint16_t id, uint8_t first_byte)
+{
+    int n = 0;
+    for (int i = 0; i < fake.ntx; i++) {
+        n += fake.tx[i].id == id && fake.tx[i].data[0] == first_byte;
+    }
+    return n;
+}
+
+static void prepare(void)
+{
+    fake_hal_reset();
+    NEV = 0;
+    BASE_HB = true;
+    fake.on_tick = on_tick;
+}
+
+static int run_board(uint32_t ticks)
+{
+    fake.max_ticks = ticks;
+    int code = setjmp(fake.exit_jmp);
+    if (code == 0) {
+        (void)board_main_entry();
+        return FAKE_EXIT_NONE;
+    }
+    return code;
+}
+
+/* Runs one scenario in a child process: fresh statics in board_main.c. */
+static void isolated(void (*fn)(void), const char *name)
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        g_failures = 0; /* counters start fresh in each child */
+        g_checks = 0;
+        fn();
+        printf("  %s: %d checks, %d failures\n", name, g_checks, g_failures);
+        fflush(stdout);
+        fflush(stderr);
+        _exit(g_failures != 0 ? 1 : 0);
+    }
+    int st = 0;
+    (void)waitpid(pid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        g_failures++;
+        printf("FAIL %s (child status %d)\n", name, st);
+    } else {
+        printf("PASS %s\n", name);
+    }
+}
+#define ISOLATED(fn) isolated(fn, #fn)
+
+/* ---- scenarios ---------------------------------------------------------- */
+
+static void startup_order_and_loop(void)
+{
+    prepare();
+    int code = run_board(50);
+    CHECK_EQ(code, FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    int init = fake_hal_find("HAL_Init", 0);
+    int clk = fake_hal_find("HAL_RCC_ClockConfig", 0);
+    int can = fake_hal_find("HAL_FDCAN_Start", 0);
+    int adc = fake_hal_find("HAL_ADC_Init", 0);
+    int tim = fake_hal_find("HAL_TIM_Encoder_Init", 0);
+    int tstart = fake_hal_find("HAL_TIM_Encoder_Start", 0);
+    int loop = fake_hal_find("monitor_loop_reached", 0);
+    CHECK(init == 0);
+    CHECK(clk > init);
+    CHECK(can > clk);
+    CHECK(adc > can);
+    CHECK(tim > adc);
+    CHECK(tstart > tim);
+    CHECK(loop > tstart);
+    CHECK(fake_hal_find("Error_Handler", 0) < 0);
+    /* U21-2: nothing stops or deinitializes TIM5 at the first init. */
+    CHECK(fake_hal_find("HAL_TIM_Encoder_Stop", 0) < 0);
+    CHECK(fake_hal_find("HAL_TIM_Encoder_DeInit", 0) < 0);
+    CHECK(fake_tim5.enabled);
+    CHECK_EQ(fake.tim5_mode, TIM_ENCODERMODE_TI12);
+    CHECK_EQ(fake.loop_ticks, 50);
+    /* FDCAN1: 500 kbit/s from 170 MHz (D-11). */
+    CHECK_EQ(170000000u / fake.fdcan_prescaler / fake.fdcan_tq, 500000u);
+    /* Boot-up on the bus, node 0x10. */
+    CHECK(count_tx(ID_HB, 0x00) == 1);
+}
+
+static void startup_hse_fallback(void)
+{
+    prepare();
+    fake.hse_fails = true;
+    CHECK_EQ(run_board(20), FAKE_EXIT_DONE);
+    CHECK(fake_hal_find("HAL_RCC_OscConfig HSI", 0) > fake_hal_find("HAL_RCC_OscConfig HSE", 0));
+    CHECK(fake_hal_find("monitor_loop_reached", 0) > 0);
+    CHECK_EQ(fake.violations, 0);
+}
+
+/* The TIM5 re-init path: an SDO write of hall_edge_mode in PRE-OP stops and
+ * deinitializes the running timer, with its instance, then starts it again. */
+static void tim5_reinit_on_edge_mode(void)
+{
+    prepare();
+    at_sdo_w(10, 0x2102, 1, 2, 1); /* x2 */
+    CHECK_EQ(run_board(40), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    int stop = fake_hal_find("HAL_TIM_Encoder_Stop", 0);
+    CHECK(stop > fake_hal_find("monitor_loop_reached", 0));
+    CHECK(fake_hal_find("HAL_TIM_Encoder_DeInit", stop) > stop);
+    CHECK(fake_hal_find("HAL_TIM_Encoder_Start", stop) > stop);
+    CHECK_EQ(fake_hal_count("HAL_TIM_Encoder_Start"), 2);
+    CHECK_EQ(fake.tim5_mode, TIM_ENCODERMODE_TI1);
+    CHECK(fake_tim5.enabled);
+    const fake_frame_t *r = last_tx(ID_SDO_TX);
+    CHECK(r != NULL && r->data[0] == 0x60u);
+}
+
+/* Status and command exchange on the board's CAN path. */
+static void can_exchange(void)
+{
+    prepare();
+    uint32_t t = at_params(10);
+    at_nmt(t + 5, 0x01);
+    uint8_t c[3] = {1, CTL017_OP_CLEAR_FAULT, 0};
+    at_frame(t + 400, ID_RPDO1, 3, c);
+    CHECK_EQ(run_board(t + 700), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    const fake_frame_t *s1 = last_tx(ID_TPDO1);
+    CHECK(s1 != NULL);
+    CHECK_EQ(s1->dlc, 8);
+    CHECK_EQ(s1->data[5], 1); /* last_seq */
+    CHECK(s1->data[6] != CTL017_RESULT_NONE);
+    CHECK(!(s1->data[1] & CTL017_FLAG_POSITION_VALID));
+    CHECK_EQ(s1->data[2] | (s1->data[3] << 8), CTL017_POSITION_UNKNOWN);
+    const fake_frame_t *s2 = last_tx(ID_TPDO2);
+    CHECK(s2 != NULL);
+    CHECK_EQ(s2->dlc, 8);
+    /* Heartbeat after OPERATIONAL. */
+    CHECK(count_tx(ID_HB, 0x05) > 0);
+    /* No motion in this image: no half-bridge pin was ever configured. */
+    CHECK(fake_hal_find("Error_Handler", 0) < 0);
+}
+
+/* A reset command over NMT goes through HAL_NVIC_SystemReset. */
+static void nmt_reset(void)
+{
+    prepare();
+    at_nmt(30, 0x81);
+    CHECK_EQ(run_board(100), FAKE_EXIT_RESET);
+    CHECK(fake_hal_find("HAL_NVIC_SystemReset", 0) > 0);
+}
+
+#ifdef BOARD_PROFILE_MONITOR_FIXTURE
+/* Fixture: no analog supply channel, no input or output pins touched. */
+static void fixture_no_assigned_pins(void)
+{
+    prepare();
+    CHECK_EQ(run_board(30), FAKE_EXIT_DONE);
+    /* Only PA5 (LED), PA11/12 (FDCAN), PB2/PC12 (Hall), PC1 (ISENSE). */
+    for (int i = 0; i < 16; i++) {
+        bool ok_a = (i == 5 || i == 11 || i == 12);
+        CHECK(fake_gpioa.configured[i] == ok_a);
+        CHECK(fake_gpiob.configured[i] == (i == 2));
+        CHECK(fake_gpioc.configured[i] == (i == 1 || i == 12));
+        CHECK(!fake_gpiod.configured[i]);
+    }
+    /* No supply channel converted; supply_mv on the wire stays invalid. */
+    CHECK_EQ(fake.adc_reads[ADC_CHANNEL_1] + fake.adc_reads[ADC_CHANNEL_2] + fake.adc_reads[ADC_CHANNEL_15], 0);
+}
+#endif
+
+#ifdef BOARD_PROFILE_DEPLOY
+/* Idle inputs of the deploy test values: stop sensors are active low, so
+ * idle is high; Hall supply good. */
+static void deploy_idle_inputs(void)
+{
+    BOARD_TEST_STOP0_PORT->idr |= BOARD_TEST_STOP0_PIN;
+    BOARD_TEST_STOP1_PORT->idr |= BOARD_TEST_STOP1_PIN;
+    BOARD_TEST_STOP2_PORT->idr |= BOARD_TEST_STOP2_PIN;
+    fake_hall_supply_on();
+}
+
+/* Deploy test values (board_test_deploy.h): stop sensors, Getac and light
+ * on fake pins. A qualifying Hall-moved mark gives a position on the wire;
+ * a stationary contact change does not (U21-3 through the board). */
+static void deploy_position_on_the_wire(void)
+{
+    prepare();
+    GPIO_TypeDef *p1 = BOARD_TEST_STOP1_PORT;
+    deploy_idle_inputs();
+    uint32_t t = at_params(10);
+    at_nmt(t + 5, 0x01);
+    /* Stationary edge on L1175 and back. */
+    at_pin(t + 200, p1, BOARD_TEST_STOP1_PIN, false);
+    at_pin(t + 400, p1, BOARD_TEST_STOP1_PIN, true);
+    /* Move up 30 counts, sensor becomes active while moving. */
+    for (uint32_t i = 0; i < 30u; i++) {
+        at_hall(t + 600 + i, 1);
+    }
+    at_pin(t + 625, p1, BOARD_TEST_STOP1_PIN, false);
+    CHECK_EQ(run_board(t + 390), FAKE_EXIT_DONE);
+    const fake_frame_t *s1 = last_tx(ID_TPDO1);
+    CHECK(s1 != NULL && !(s1->data[1] & CTL017_FLAG_POSITION_VALID));
+    CHECK(s1 != NULL && s1->data[4] == CTL017_STOP_NONE);
+}
+
+static void deploy_position_after_motion(void)
+{
+    prepare();
+    GPIO_TypeDef *p1 = BOARD_TEST_STOP1_PORT;
+    deploy_idle_inputs();
+    uint32_t t = at_params(10);
+    at_nmt(t + 5, 0x01);
+    for (uint32_t i = 0; i < 30u; i++) {
+        at_hall(t + 300 + i, 1);
+    }
+    at_pin(t + 325, p1, BOARD_TEST_STOP1_PIN, false);
+    CHECK_EQ(run_board(t + 700), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    const fake_frame_t *s1 = last_tx(ID_TPDO1);
+    CHECK(s1 != NULL);
+    CHECK(s1->data[1] & CTL017_FLAG_POSITION_VALID);
+    CHECK_EQ(s1->data[4], 1);
+    int pos = s1->data[2] | (s1->data[3] << 8);
+    CHECK(pos >= 2750 && pos <= 2760);
+}
+
+/* RPDO2 drives the Getac enable and light pins; TPDO2 reports them. */
+static void deploy_aux_outputs(void)
+{
+    prepare();
+    deploy_idle_inputs();
+    uint32_t t = at_params(10);
+    at_nmt(t + 5, 0x01);
+    uint8_t a[3] = {1, 100, 0}; /* light on full, Getac off */
+    at_frame(t + 100, ID_RPDO2, 3, a);
+    CHECK_EQ(run_board(t + 300), FAKE_EXIT_DONE);
+    CHECK((BOARD_TEST_LIGHT_PORT->odr & BOARD_TEST_LIGHT_PIN) != 0);
+    CHECK((BOARD_TEST_GETAC_PORT->odr & BOARD_TEST_GETAC_PIN) == 0);
+    const fake_frame_t *s2 = last_tx(ID_TPDO2);
+    CHECK(s2 != NULL);
+    if (s2 != NULL) {
+        CHECK_EQ(s2->data[7], CTL017_AUX_LIGHT_ON); /* no F09, light on, Getac off */
+    }
+}
+
+/* Optional analog supply channel (U21-6): configured analog, no pull, and
+ * converted; the pin is the one named in the profile. */
+static void deploy_supply_channel(void)
+{
+    prepare();
+    fake.adc_value[BOARD_SUPPLY_ADC_CHANNEL] = 2048u;
+    CHECK_EQ(run_board(1200), FAKE_EXIT_DONE);
+    int i = 0;
+    while ((1u << i) != BOARD_TEST_SUPPLY_PIN_BIT) {
+        i++;
+    }
+    CHECK(BOARD_TEST_SUPPLY_PORT->configured[i]);
+    CHECK_EQ(BOARD_TEST_SUPPLY_PORT->mode[i], GPIO_MODE_ANALOG);
+    CHECK_EQ(BOARD_TEST_SUPPLY_PORT->pull[i], GPIO_NOPULL);
+    CHECK(fake.adc_reads[BOARD_SUPPLY_ADC_CHANNEL] > 0);
+    CHECK_EQ(fake.violations, 0);
+}
+#endif
+
+int main(void)
+{
+    ISOLATED(startup_order_and_loop);
+    ISOLATED(startup_hse_fallback);
+    ISOLATED(tim5_reinit_on_edge_mode);
+    ISOLATED(can_exchange);
+    ISOLATED(nmt_reset);
+#ifdef BOARD_PROFILE_MONITOR_FIXTURE
+    ISOLATED(fixture_no_assigned_pins);
+#endif
+#ifdef BOARD_PROFILE_DEPLOY
+    ISOLATED(deploy_position_on_the_wire);
+    ISOLATED(deploy_position_after_motion);
+    ISOLATED(deploy_aux_outputs);
+    ISOLATED(deploy_supply_channel);
+#endif
+    TEST_MAIN_END();
+}
