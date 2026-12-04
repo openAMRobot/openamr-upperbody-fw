@@ -1,6 +1,8 @@
 # CTL-017 lift node for rc.2: monitor, outputs, motion slot
 
-Status: build-verified and tested on the host and on virtual CAN. Never run on hardware. Owner and approver: Evans.
+Status: built and tested on the host. The vcan suite needs a `vcan0` interface. Where none existed, the vcan result is NOT RUN, not PASS (the 4 Dec 2026 run had one; see the PR body). The G474 image is cross-built, and its start-up path runs on the host against a fake HAL. Never run on hardware. Owner and approver: Evans.
+
+Scope: **no lift motion.** This image has no half-bridge pins, PWM, INH output, homing, move state machine, permit or watchdog. `lift_motion_none.c` answers motion commands "not available" and accepts STOP as a no-op. `hbridge_apply()` drives nothing. Nothing here was exercised on hardware. Lift motion, permit, stopping behaviour and the watchdog are lane H, human-owned (Evans).
 
 This document covers what the CTL-017 lift node does in rc.2 without lift motion, which parameters it needs, which hardware facts are still open, and what lane H (PR 4) adds for motion. The wire protocol is in `ctl017_object_dictionary.md`.
 
@@ -207,9 +209,11 @@ Through the node (`tests/ctl017/test_node.c` shows the harness; the same inputs 
 
 | Suite | What |
 |---|---|
-| `tests/ctl017/test_monitor.c` | debounce, start-up reference, edge reference with offsets, cross-check, re-reference, F09, F01, F05, stop sequence (skip and wrong direction), Hall jump, Hall noise, counter wrap 16/32 bit, direction, config change, analog plausibility, parameter rules, analog pin limits, 50 000 random steps |
+| `tests/ctl017/test_monitor.c` | debounce, reference contract (1.2.1: no start-up or stationary reference, fresh mark after every invalidation), edge reference with offsets, cross-check, re-reference, F09, F01, F05, stop sequence (skip and wrong direction), Hall jump, Hall noise, counter wrap 16/32 bit, direction, config change, analog plausibility, parameter rules, analog pin limits, 50 000 random steps |
 | `tests/ctl017/test_aux_outputs.c` | boot states, requests, CAN loss and fresh request |
 | `tests/ctl017/test_node.c` | status on the wire, 13 for moves, 1, 9, 10, keep-alive, short RPDO, position on TPDO1/2, EMCY and CLEAR_FAULT, aux over CAN and heartbeat loss, bus-off, 0x2102 SDO rules, reset, 20 000 random frames |
-| `tests/ctl017_vcan/test_ctl017_monitor_vcan.py` | the base controller over SocketCAN: reference and position, sensor sequence, impossible sequence, F09 and clear, Hall noise and jump, 13 and seq rules, aux and CAN loss, bus-off |
+| `tests/ctl017_board/test_board_startup.c` | real `board_main.c` against a fake HAL, fixture and deploy profiles: start-up order, monitor loop, TIM5 first init and re-init, CAN exchange, NMT reset, aux pins, analog channel pin, reference through the board |
+| `board_config_*` (ctest) | each required or bad board value stops the build with its `#error` |
+| `tests/ctl017_vcan/test_ctl017_monitor_vcan.py` (NOT RUN without `vcan0`) | the base controller over SocketCAN: reference and position, sensor sequence, impossible sequence, F09 and clear, Hall noise and jump, 13 and seq rules, aux and CAN loss, bus-off |
 
 Host tests run with ASan and UBSan (`CMAKE_BUILD_TYPE=Debug`).

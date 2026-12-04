@@ -99,9 +99,9 @@ The second E-stop bit is a diagnostic observation only. The base controller repo
 |---|---|---|---|
 | 0 | head light on | 0x2011:01 | 0 or 1; on only during arm operations (P-03 item 29); off at boot |
 | 1 | head light dim level | 0x2011:02 | 0 to 100 %, low-side PWM duty |
-| 2 | Getac enable | 0x2011:03 | 0 or 1; boot state is a parameter, TODO(Evans) |
+| 2 | Getac enable | 0x2011:03 | 0 or 1; on at boot (fixed in code) |
 
-RPDO2 has no deadline. On loss of the core heartbeat the outputs hold by default (parameter, TODO(Evans)); the Getac enable is never dropped by a communication loss.
+RPDO2 has no deadline. The states are fixed in code (`aux_outputs.c`), not parameters. At boot: light off, Getac on. On loss of the base heartbeat or bus-off: light off, Getac on. After the link recovers, the outputs stay in that state until a fresh RPDO2 arrives; a repeat of the old frame is not enough. The Getac enable is never dropped by a communication loss. TPDO2 byte 7 bit 1 reports the logical light state and bit 2 the Getac state.
 
 ## 6. Commands and cmd_result
 
