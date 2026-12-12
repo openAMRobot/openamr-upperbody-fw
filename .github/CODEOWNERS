@@ -1,1 +1,80 @@
-* @BotshareAI
+# CODEOWNERS for openamr-upperbody-fw.
+# Owner decision of 12 Dec 2026: @Evans-Kwashie is the firmware owner and decision maker
+# for this repository, including all safety-critical firmware. Later matching lines win.
+# The shared AGENTS.md rule "a safety-path change needs two human approvals including the
+# platform lead" still applies until it is changed in openAMRobot/.github; that is a ruleset
+# requirement, not expressed here.
+
+# Everything in the repository.
+*                                                     @Evans-Kwashie
+
+# --- Safety-critical firmware: explicit paths ---
+# main (8f60a4e) holds no firmware source yet. The paths below are those of the CTL-017 lift
+# node in PR #21 and its fix PR #22 (inspected 12 Dec 2026), so ownership holds when they land.
+
+# CTL-017 lift motion slot: H-bridge drive enable (INH on both half-bridges), brake (both low
+# sides on, also the position hold when the drive is off), the drive output request, and the
+# rule that STOP is never rejected. The motion module of lane H implements this interface.
+/firmware/ctl017/app/include/ctl017/lift_motion.h     @Evans-Kwashie
+/firmware/ctl017/app/src/lift_motion_none.c           @Evans-Kwashie
+
+# CTL-017 node: command sequence rules (STOP, MOVE_TO_STOP, CLEAR_FAULT), link supervision
+# (base controller heartbeat consumer ACTIVE, no bus-off) and the status that reports faults.
+/firmware/ctl017/app/include/ctl017/ctl017_node.h     @Evans-Kwashie
+/firmware/ctl017/app/src/ctl017_node.c                @Evans-Kwashie
+
+# CTL-017 CANopen application layer: heartbeat producer and consumer timing, permit-contract
+# parameters, the object dictionary and PDO mapping that carry STOP and the fault bits.
+/firmware/ctl017/app/                                 @Evans-Kwashie
+
+# CTL-017 CANopen slave: NMT and heartbeat consumer (the link watchdog the stop relies on).
+/firmware/ctl017/canopen/                             @Evans-Kwashie
+
+# CTL-017 lift interface: STOP op, fault bitmask and the permit record exchanged with the
+# lift owner's code.
+/firmware/ctl017/iface/                               @Evans-Kwashie
+
+# CTL-017 lift monitor (lift stop): debounced stop sensors, end switches, Hall position,
+# sensor cross-check faults F01, F02, F05, F09, current and supply plausibility limits.
+/firmware/ctl017/monitor/                             @Evans-Kwashie
+
+# CTL-017 board port (NUCLEO-G474RE): half-bridges off first at boot (INH low), E-stop input
+# (BOARD_ESTOP2_NO), H-bridge and INH pins, heartbeat timing, reset cause (brown-out on power
+# loss, IWDG), the independent watchdog when added, linker layout and HAL selection.
+/firmware/ctl017/board/                               @Evans-Kwashie
+
+# CTL-017 build: which modules and board defines go into the image.
+/firmware/ctl017/CMakeLists.txt                       @Evans-Kwashie
+/CMakeLists.txt                                       @Evans-Kwashie
+/cmake/                                               @Evans-Kwashie
+
+# Not safety: /firmware/ctl017/outputs/ (head light, tablet power enable) states it is not a
+# safety function; it stays under * with the same owner.
+
+# Safety name patterns, a catch-all for files added later (in addition to the explicit
+# paths above, not instead of them): lift stop, position hold, E-stop, brake, watchdog,
+# motor and drive enable, permit.
+*estop*                                               @Evans-Kwashie
+*e_stop*                                              @Evans-Kwashie
+*emergency*                                           @Evans-Kwashie
+*brake*                                               @Evans-Kwashie
+*contactor*                                           @Evans-Kwashie
+*watchdog*                                            @Evans-Kwashie
+*iwdg*                                                @Evans-Kwashie
+*motor_enable*                                        @Evans-Kwashie
+*drive_gate*                                          @Evans-Kwashie
+*hbridge*                                             @Evans-Kwashie
+*h_bridge*                                            @Evans-Kwashie
+*lift_motion*                                         @Evans-Kwashie
+*lift_stop*                                           @Evans-Kwashie
+*position_hold*                                       @Evans-Kwashie
+*power_loss*                                          @Evans-Kwashie
+*permit*                                              @Evans-Kwashie
+*charge_inhibit*                                      @Evans-Kwashie
+*safety*                                              @Evans-Kwashie
+
+# --- CI ---
+/.github/workflows/                                   @Evans-Kwashie @KARTHIKEYAN124
+
+# --- This file ---
+/.github/CODEOWNERS                                   @Evans-Kwashie
