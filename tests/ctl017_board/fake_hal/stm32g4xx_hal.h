@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 OpenAMRobot (Botshare LTD)
+ *
+ * Minimal host fake of the STM32G4 HAL, only what
+ * firmware/ctl017/board/nucleo_g474re/board_main.c uses. It records every
+ * call in order (fake_hal.c) so the board startup test can check the
+ * sequence. Behaviour that matters for review item U21-2 is modelled after
+ * the pinned ST HAL (stm32g4xx_hal_driver f5929f4): HAL_TIM_Encoder_Stop
+ * and HAL_TIM_Encoder_DeInit dereference htim->Instance; the fake records
+ * a violation instead of crashing when the instance is NULL or the timer
+ * was never started. Not a model of the hardware.
+ */
+#ifndef FAKE_STM32G4XX_HAL_H
+#define FAKE_STM32G4XX_HAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum { HAL_OK = 0, HAL_ERROR = 1, HAL_BUSY = 2, HAL_TIMEOUT = 3 } HAL_StatusTypeDef;
+typedef enum { GPIO_PIN_RESET = 0, GPIO_PIN_SET = 1 } GPIO_PinState;
+#define ENABLE  1u
+#define DISABLE 0u
+
+/* ---- GPIO ---- */
+typedef struct {
+    char name;
+    uint16_t odr;
+    uint16_t idr;
+    uint32_t mode[16];
+    uint32_t pull[16];
+    bool configured[16];
+} GPIO_TypeDef;
+extern GPIO_TypeDef fake_gpioa, fake_gpiob, fake_gpioc, fake_gpiod;
+#define GPIOA (&fake_gpioa)
+#define GPIOB (&fake_gpiob)
+#define GPIOC (&fake_gpioc)
+#define GPIOD (&fake_gpiod)
+#define GPIO_PIN_0  ((uint16_t)0x0001)
+#define GPIO_PIN_1  ((uint16_t)0x0002)
+#define GPIO_PIN_2  ((uint16_t)0x0004)
+#define GPIO_PIN_3  ((uint16_t)0x0008)
+#define GPIO_PIN_4  ((uint16_t)0x0010)
+#define GPIO_PIN_5  ((uint16_t)0x0020)
+#define GPIO_PIN_6  ((uint16_t)0x0040)
+#define GPIO_PIN_7  ((uint16_t)0x0080)
+#define GPIO_PIN_8  ((uint16_t)0x0100)
+#define GPIO_PIN_9  ((uint16_t)0x0200)
+#define GPIO_PIN_10 ((uint16_t)0x0400)
+#define GPIO_PIN_11 ((uint16_t)0x0800)
+#define GPIO_PIN_12 ((uint16_t)0x1000)
+#define GPIO_PIN_13 ((uint16_t)0x2000)
+#define GPIO_PIN_14 ((uint16_t)0x4000)
+#define GPIO_PIN_15 ((uint16_t)0x8000)
+#define GPIO_MODE_INPUT     0x0u
+#define GPIO_MODE_OUTPUT_PP 0x1u
+#define GPIO_MODE_AF_PP     0x2u
+#define GPIO_MODE_ANALOG    0x3u
+#define GPIO_NOPULL   0x0u
+#define GPIO_PULLUP   0x1u
+#define GPIO_PULLDOWN 0x2u
+#define GPIO_SPEED_FREQ_LOW 0x0u
+#define GPIO_AF1_TIM5   1u
+#define GPIO_AF2_TIM5   2u
+#define GPIO_AF9_FDCAN1 9u
+typedef struct {
+    uint32_t Pin;
+    uint32_t Mode;
+    uint32_t Pull;
+    uint32_t Speed;
+    uint32_t Alternate;
+} GPIO_InitTypeDef;
+void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init);
+void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState s);
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin);
+
+/* ---- Core, RCC, PWR ---- */
+void HAL_Init(void);
+uint32_t HAL_GetTick(void);
+void HAL_IncTick(void);
+void HAL_NVIC_SystemReset(void);
+void __WFI(void);
+void __disable_irq(void);
+
+typedef struct {
+    uint32_t PLLState, PLLSource, PLLM, PLLN, PLLP, PLLQ, PLLR;
+} RCC_PLLInitTypeDef;
+typedef struct {
+    uint32_t OscillatorType, HSEState, HSIState, HSICalibrationValue, LSIState;
+    RCC_PLLInitTypeDef PLL;
+} RCC_OscInitTypeDef;
+typedef struct {
+    uint32_t ClockType, SYSCLKSource, AHBCLKDivider, APB1CLKDivider, APB2CLKDivider;
+} RCC_ClkInitTypeDef;
+typedef struct {
+    uint32_t PeriphClockSelection, FdcanClockSelection, Adc12ClockSelection;
+} RCC_PeriphCLKInitTypeDef;
+#define PWR_REGULATOR_VOLTAGE_SCALE1_BOOST 0u
+#define RCC_OSCILLATORTYPE_HSE 0x1u
+#define RCC_OSCILLATORTYPE_HSI 0x2u
+#define RCC_OSCILLATORTYPE_LSI 0x8u
+#define RCC_HSE_ON 1u
+#define RCC_HSI_ON 1u
+#define RCC_LSI_ON 1u
+#define RCC_HSICALIBRATION_DEFAULT 0x40u
+#define RCC_PLL_ON 2u
+#define RCC_PLLSOURCE_HSE 3u
+#define RCC_PLLSOURCE_HSI 2u
+#define RCC_PLLM_DIV4 4u
+#define RCC_PLLM_DIV6 6u
+#define RCC_PLLP_DIV2 2u
+#define RCC_PLLQ_DIV2 2u
+#define RCC_PLLR_DIV2 2u
+#define RCC_CLOCKTYPE_SYSCLK 0x1u
+#define RCC_CLOCKTYPE_HCLK   0x2u
+#define RCC_CLOCKTYPE_PCLK1  0x4u
+#define RCC_CLOCKTYPE_PCLK2  0x8u
+#define RCC_SYSCLKSOURCE_PLLCLK 3u
+#define RCC_SYSCLK_DIV1 0u
+#define RCC_HCLK_DIV1 0u
+#define FLASH_LATENCY_4 4u
+#define RCC_PERIPHCLK_FDCAN 0x1000u
+#define RCC_PERIPHCLK_ADC12 0x4000u
+#define RCC_FDCANCLKSOURCE_PCLK1 2u
+#define RCC_ADC12CLKSOURCE_SYSCLK 2u
+HAL_StatusTypeDef HAL_PWREx_ControlVoltageScaling(uint32_t s);
+HAL_StatusTypeDef HAL_RCC_OscConfig(RCC_OscInitTypeDef *o);
+HAL_StatusTypeDef HAL_RCC_ClockConfig(RCC_ClkInitTypeDef *c, uint32_t latency);
+HAL_StatusTypeDef HAL_RCCEx_PeriphCLKConfig(RCC_PeriphCLKInitTypeDef *p);
+
+#define RCC_FLAG_PINRST  0u
+#define RCC_FLAG_BORRST  1u
+#define RCC_FLAG_SFTRST  2u
+#define RCC_FLAG_IWDGRST 3u
+#define RCC_FLAG_WWDGRST 4u
+#define RCC_FLAG_LPWRRST 5u
+#define RCC_FLAG_OBLRST  6u
+extern uint32_t fake_reset_flags;
+#define __HAL_RCC_GET_FLAG(f) ((fake_reset_flags >> (f)) & 1u)
+#define __HAL_RCC_CLEAR_RESET_FLAGS() (fake_reset_flags = 0u)
+void fake_clk_enable(const char *what);
+#define __HAL_RCC_GPIOA_CLK_ENABLE() fake_clk_enable("GPIOA")
+#define __HAL_RCC_GPIOB_CLK_ENABLE() fake_clk_enable("GPIOB")
+#define __HAL_RCC_GPIOC_CLK_ENABLE() fake_clk_enable("GPIOC")
+#define __HAL_RCC_GPIOD_CLK_ENABLE() fake_clk_enable("GPIOD")
+#define __HAL_RCC_FDCAN_CLK_ENABLE() fake_clk_enable("FDCAN")
+#define __HAL_RCC_TIM5_CLK_ENABLE()  fake_clk_enable("TIM5")
+#define __HAL_RCC_ADC12_CLK_ENABLE() fake_clk_enable("ADC12")
+
+/* ---- FDCAN ---- */
+typedef struct {
+    uint32_t CCCR;
+    uint32_t PSR;
+} FDCAN_GlobalTypeDef;
+extern FDCAN_GlobalTypeDef fake_fdcan1;
+#define FDCAN1 (&fake_fdcan1)
+#define FDCAN_CCCR_INIT 0x1u
+#define FDCAN_PSR_BO    0x80u
+typedef struct {
+    uint32_t ClockDivider, FrameFormat, Mode, AutoRetransmission, TransmitPause, ProtocolException;
+    uint32_t NominalPrescaler, NominalSyncJumpWidth, NominalTimeSeg1, NominalTimeSeg2;
+    uint32_t DataPrescaler, DataSyncJumpWidth, DataTimeSeg1, DataTimeSeg2;
+    uint32_t StdFiltersNbr, ExtFiltersNbr, TxFifoQueueMode;
+} FDCAN_InitTypeDef;
+typedef struct {
+    FDCAN_GlobalTypeDef *Instance;
+    FDCAN_InitTypeDef Init;
+} FDCAN_HandleTypeDef;
+typedef struct {
+    uint32_t Identifier, IdType, TxFrameType, DataLength, ErrorStateIndicator, BitRateSwitch, FDFormat,
+        TxEventFifoControl, MessageMarker;
+} FDCAN_TxHeaderTypeDef;
+typedef struct {
+    uint32_t Identifier, IdType, RxFrameType, DataLength;
+} FDCAN_RxHeaderTypeDef;
+#define FDCAN_CLOCK_DIV1 0u
+#define FDCAN_FRAME_CLASSIC 0u
+#define FDCAN_MODE_NORMAL 0u
+#define FDCAN_TX_FIFO_OPERATION 0u
+#define FDCAN_ACCEPT_IN_RX_FIFO0 0u
+#define FDCAN_REJECT 2u
+#define FDCAN_FILTER_REMOTE 0u
+#define FDCAN_REJECT_REMOTE 1u
+#define FDCAN_RX_FIFO0 0x40u
+#define FDCAN_STANDARD_ID 0u
+#define FDCAN_EXTENDED_ID 0x40000000u
+#define FDCAN_DATA_FRAME 0u
+#define FDCAN_REMOTE_FRAME 0x20000000u
+#define FDCAN_ESI_ACTIVE 0u
+#define FDCAN_BRS_OFF 0u
+#define FDCAN_CLASSIC_CAN 0u
+#define FDCAN_NO_TX_EVENTS 0u
+#define FDCAN_DLC_BYTES_0 0x0u
+#define FDCAN_DLC_BYTES_1 0x1u
+#define FDCAN_DLC_BYTES_2 0x2u
+#define FDCAN_DLC_BYTES_3 0x3u
+#define FDCAN_DLC_BYTES_4 0x4u
+#define FDCAN_DLC_BYTES_5 0x5u
+#define FDCAN_DLC_BYTES_6 0x6u
+#define FDCAN_DLC_BYTES_7 0x7u
+#define FDCAN_DLC_BYTES_8 0x8u
+HAL_StatusTypeDef HAL_FDCAN_Init(FDCAN_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef *h, uint32_t a, uint32_t b, uint32_t c,
+                                               uint32_t d);
+HAL_StatusTypeDef HAL_FDCAN_Start(FDCAN_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef *h, FDCAN_TxHeaderTypeDef *th,
+                                                uint8_t *data);
+uint32_t HAL_FDCAN_GetRxFifoFillLevel(FDCAN_HandleTypeDef *h, uint32_t fifo);
+HAL_StatusTypeDef HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef *h, uint32_t fifo, FDCAN_RxHeaderTypeDef *rh,
+                                         uint8_t *data);
+void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *h);
+
+/* ---- TIM ---- */
+typedef struct {
+    uint32_t CNT;
+    bool enabled;
+} TIM_TypeDef;
+extern TIM_TypeDef fake_tim5;
+#define TIM5 (&fake_tim5)
+typedef struct {
+    uint32_t Prescaler, CounterMode, Period, ClockDivision, AutoReloadPreload;
+} TIM_Base_InitTypeDef;
+typedef struct {
+    TIM_TypeDef *Instance;
+    TIM_Base_InitTypeDef Init;
+} TIM_HandleTypeDef;
+typedef struct {
+    uint32_t EncoderMode;
+    uint32_t IC1Polarity, IC1Selection, IC1Prescaler, IC1Filter;
+    uint32_t IC2Polarity, IC2Selection, IC2Prescaler, IC2Filter;
+} TIM_Encoder_InitTypeDef;
+#define TIM_COUNTERMODE_UP 0u
+#define TIM_CLOCKDIVISION_DIV1 0u
+#define TIM_AUTORELOAD_PRELOAD_DISABLE 0u
+#define TIM_ENCODERMODE_TI1 1u
+#define TIM_ENCODERMODE_TI12 3u
+#define TIM_ENCODERMODE_X1_TI1 0x10000u
+#define TIM_ICPOLARITY_RISING 0u
+#define TIM_ICSELECTION_DIRECTTI 1u
+#define TIM_ICPSC_DIV1 0u
+#define TIM_CHANNEL_ALL 0x3Cu
+#define __HAL_TIM_GET_COUNTER(h) ((h)->Instance->CNT)
+HAL_StatusTypeDef HAL_TIM_Encoder_Init(TIM_HandleTypeDef *h, TIM_Encoder_InitTypeDef *e);
+HAL_StatusTypeDef HAL_TIM_Encoder_DeInit(TIM_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *h, uint32_t ch);
+HAL_StatusTypeDef HAL_TIM_Encoder_Stop(TIM_HandleTypeDef *h, uint32_t ch);
+void HAL_TIM_Encoder_MspInit(TIM_HandleTypeDef *h);
+
+/* ---- ADC ---- */
+typedef struct {
+    uint32_t channel;
+} ADC_TypeDef;
+extern ADC_TypeDef fake_adc1;
+#define ADC1 (&fake_adc1)
+typedef struct {
+    uint32_t ClockPrescaler, Resolution, DataAlign, ScanConvMode, EOCSelection, ContinuousConvMode,
+        NbrOfConversion, ExternalTrigConv, Overrun;
+} ADC_InitTypeDef;
+typedef struct {
+    ADC_TypeDef *Instance;
+    ADC_InitTypeDef Init;
+} ADC_HandleTypeDef;
+typedef struct {
+    uint32_t Channel, Rank, SamplingTime, SingleDiff, OffsetNumber;
+} ADC_ChannelConfTypeDef;
+#define ADC_CLOCK_ASYNC_DIV4 0u
+#define ADC_RESOLUTION_12B 0u
+#define LL_ADC_RESOLUTION_12B 0u
+#define ADC_DATAALIGN_RIGHT 0u
+#define ADC_SCAN_DISABLE 0u
+#define ADC_EOC_SINGLE_CONV 0u
+#define ADC_SOFTWARE_START 0u
+#define ADC_OVR_DATA_OVERWRITTEN 0u
+#define ADC_SINGLE_ENDED 0u
+#define ADC_REGULAR_RANK_1 1u
+#define ADC_SAMPLETIME_47CYCLES_5 4u
+#define ADC_OFFSET_NONE 0u
+/* Channel numbers: distinct values only (the fake keys its samples on them). */
+#define ADC_CHANNEL_1 1u
+#define ADC_CHANNEL_2 2u
+#define ADC_CHANNEL_7 7u
+#define ADC_CHANNEL_15 15u
+#define ADC_CHANNEL_17 17u
+#define ADC_CHANNEL_VREFINT 18u
+#define __LL_ADC_CALC_VREFANALOG_VOLTAGE(raw, res) ((uint32_t)(3000u * 1500u / (raw)))
+HAL_StatusTypeDef HAL_ADC_Init(ADC_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_ADCEx_Calibration_Start(ADC_HandleTypeDef *h, uint32_t mode);
+HAL_StatusTypeDef HAL_ADC_ConfigChannel(ADC_HandleTypeDef *h, ADC_ChannelConfTypeDef *c);
+HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_ADC_PollForConversion(ADC_HandleTypeDef *h, uint32_t timeout);
+uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *h);
+void HAL_ADC_MspInit(ADC_HandleTypeDef *h);
+
+#endif

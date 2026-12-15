@@ -1,0 +1,56 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 OpenAMRobot (Botshare LTD)
+ *
+ * Test-side view of the fake HAL (see stm32g4xx_hal.h in this folder).
+ */
+#ifndef FAKE_HAL_H
+#define FAKE_HAL_H
+
+#include <setjmp.h>
+
+#include "stm32g4xx_hal.h"
+
+#define FAKE_MAX_CALLS 512
+#define FAKE_MAX_FRAMES 4096
+#define FAKE_ADC_CHANNELS 32u
+
+enum { FAKE_EXIT_NONE = 0, FAKE_EXIT_DONE = 1, FAKE_EXIT_ERROR = 2, FAKE_EXIT_RESET = 3 };
+
+typedef struct {
+    uint16_t id;
+    uint8_t dlc;
+    uint8_t data[8];
+    uint32_t tick;
+} fake_frame_t;
+
+typedef struct {
+    char calls[FAKE_MAX_CALLS][48];
+    int ncalls;
+    int violations;
+    jmp_buf exit_jmp;
+    uint32_t tick;
+    uint32_t loop_ticks;
+    uint32_t max_ticks;
+    void (*on_tick)(uint32_t now);
+    bool hse_fails;
+    bool fdcan_started;
+    uint32_t fdcan_prescaler, fdcan_tq;
+    bool tim5_started, tim5_msp_done;
+    uint32_t tim5_inits, tim5_mode;
+    uint32_t adc_value[FAKE_ADC_CHANNELS];
+    uint32_t adc_reads[FAKE_ADC_CHANNELS];
+    fake_frame_t tx[FAKE_MAX_FRAMES];
+    int ntx;
+    fake_frame_t rxq[FAKE_MAX_FRAMES];
+    int nrx_q, rx_head;
+} fake_hal_t;
+
+extern fake_hal_t fake;
+
+void fake_hal_reset(void);
+int fake_hal_find(const char *what, int from);
+int fake_hal_count(const char *what);
+void fake_hal_stop(int code);
+void fake_can_rx(uint16_t id, uint8_t dlc, const uint8_t *data);
+
+#endif

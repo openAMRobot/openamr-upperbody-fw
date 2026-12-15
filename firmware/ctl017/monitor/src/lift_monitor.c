@@ -114,6 +114,14 @@ const ctl017_monitor_view_t *ctl017_monitor_view(const ctl017_monitor_t *m)
     return &m->v;
 }
 
+bool ctl017_monitor_edge_qualifies(const ctl017_monitor_t *m)
+{
+    uint16_t quiet = m->lp->standstill_quiet_ms;
+    uint32_t qwin = (quiet != 0u) ? quiet : VEL_WINDOW_MS;
+    return m->v.last_dir != 0 && m->v.last_hall_change_ms != 0u &&
+           (uint32_t)(m->now_ms - m->v.last_hall_change_ms) < qwin && m->run_counts >= CTL017_REF_MIN_RUN_COUNTS;
+}
+
 static void unreference(ctl017_monitor_t *m)
 {
     m->referenced = false;
@@ -177,7 +185,15 @@ static void step_hall(ctl017_monitor_t *m, uint32_t counter, uint32_t now_ms)
         m->raw_count += d;
         m->v.last_hall_change_ms = now_ms;
         int32_t dd = directed(m, d);
-        m->v.last_dir = (int8_t)((dd > 0) ? 1 : -1);
+        int8_t dir = (int8_t)((dd > 0) ? 1 : -1);
+        /* Counts in one direction since the last reversal: the movement
+         * evidence a reference mark needs (vibration alternates). */
+        if (dir != m->v.last_dir) {
+            m->run_counts = 0;
+        }
+        uint32_t ad = (uint32_t)abs32(dd);
+        m->run_counts = (m->run_counts > UINT32_MAX - ad) ? UINT32_MAX : m->run_counts + ad;
+        m->v.last_dir = dir;
     }
     m->v.hall_count = directed(m, m->raw_count);
 
@@ -226,6 +242,15 @@ static void stop_edge(ctl017_monitor_t *m, uint8_t k)
     }
     m->last_stop_edge = k;
     if (!m->v.hall_config_complete || !m->v.hall_supply_ok || (m->v.faults & CTL017_MONITOR_FAULTS) != 0u) {
+        return;
+    }
+    /* Reference contract (docs/ctl017-monitor.md 1.2.1): a mark counts only
+     * with Hall movement in one direction within the standstill window. A
+     * stationary or chattering contact is never movement evidence. */
+    if (!ctl017_monitor_edge_qualifies(m)) {
+        /* With a reference this is no cross-check either; the reference
+         * stays as it is. */
+        m->unqualified_edges++;
         return;
     }
     int32_t mark = lp->stop_pos_um[k];
@@ -317,15 +342,13 @@ static void step_inputs(ctl017_monitor_t *m, const ctl017_board_inputs_t *in, ui
         unreference(m);
     }
     if (!was_settled) {
-        /* Start-up: exactly one stop sensor active is a static reference. */
-        if (n == 1u && m->v.hall_config_complete && m->v.hall_supply_ok &&
-            (m->v.faults & CTL017_MONITOR_FAULTS) == 0u) {
+        /* Start-up: a stop sensor already active is not a reference (no
+         * movement evidence); the position stays invalid until the first
+         * qualifying mark. It still seeds the stop sequence check. */
+        if (n == 1u) {
             for (uint8_t k = 0; k < CTL017_NUM_STOPS; k++) {
                 if (m->v.stop_active[k]) {
                     m->last_stop_edge = k;
-                    m->referenced = true;
-                    m->ref_count = m->v.hall_count;
-                    m->ref_pos_um = lp->stop_pos_um[k];
                 }
             }
         }
@@ -414,6 +437,7 @@ static void step_config(ctl017_monitor_t *m)
 
 void ctl017_monitor_step(ctl017_monitor_t *m, const ctl017_board_inputs_t *in, uint32_t now_ms)
 {
+    m->now_ms = now_ms;
     step_config(m);
     step_hall(m, in->hall_counter, now_ms);
     step_inputs(m, in, now_ms);
@@ -449,6 +473,11 @@ uint16_t ctl017_monitor_clear_faults(ctl017_monitor_t *m)
     /* F02 is an event: its condition is gone once it is latched. The
      * position stays invalid until the next reference mark. */
     f = (uint16_t)(f & ~CTL017_FAULT_F02_HALL);
+    if ((m->v.faults & CTL017_MONITOR_FAULTS) != 0u) {
+        /* Every monitor fault invalidates the position: clearing it never
+         * restores the old reference (docs/ctl017-monitor.md 1.2.1). */
+        unreference(m);
+    }
     m->v.faults = f;
     m->last_stop_edge = CTL017_STOP_NONE;
     return f;

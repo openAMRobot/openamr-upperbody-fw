@@ -63,6 +63,15 @@ class Node(Master):
     def cmd(self, seq, op, stop=0):
         self.send(RPDO1_ID, [seq, op, stop])
 
+    def qualify(self, k, counts=20):
+        """Reference contract (docs/ctl017-monitor.md 1.2.1): drive the Hall
+        counter, then let stop sensor k become active while it still moves,
+        so the debounced edge is a qualifying reference mark."""
+        self.inp("ramp %d %d" % (counts, abs(counts)))
+        time.sleep(0.012)
+        self.inp("stop %d 1" % k)
+        return self.status(lambda s: s.position_valid, 1.0)
+
 
 @pytest.fixture
 def node():
@@ -87,13 +96,20 @@ def node():
         bus.shutdown()
 
 
+def test_stationary_edge_no_reference(node):
+    node.inp("stop 1 1")
+    time.sleep(0.3)
+    st = node.status()
+    assert not st.position_valid and st.active_stop_id == 0xFF
+
+
 def test_reference_and_position(node):
     st = node.status()
     assert not st.position_valid
-    node.inp("stop 1 1")
-    st = node.status(lambda s: s.position_valid, 1.0)
+    st = node.qualify(1)
     assert st is not None
-    assert st.position_01mm == 2750
+    st = node.status(lambda s: s.flags & FLAG_AT_STOP, 1.0)
+    assert st is not None and abs(st.position_01mm - 2750) <= 15
     assert st.active_stop_id == 1 and (st.flags & FLAG_AT_STOP)
     assert st.flags & FLAG_MOTOR_POWER
     s2 = node.status2()
@@ -102,8 +118,7 @@ def test_reference_and_position(node):
 
 
 def test_sensor_sequence_up(node):
-    node.inp("stop 0 1")
-    assert node.status(lambda s: s.position_valid, 1.0) is not None
+    assert node.qualify(0) is not None
     node.inp("stop 0 0")
     node.inp("ramp 1750 400")
     time.sleep(0.45)
@@ -114,8 +129,7 @@ def test_sensor_sequence_up(node):
 
 
 def test_impossible_sequence_faults(node):
-    node.inp("stop 0 1")
-    assert node.status(lambda s: s.position_valid, 1.0) is not None
+    assert node.qualify(0) is not None
     node.inp("stop 0 0")
     node.inp("ramp 50 50")
     time.sleep(0.1)
@@ -140,7 +154,8 @@ def test_two_stops_f09(node):
 
 
 def test_hall_noise_and_jump(node):
-    node.inp("stop 0 1")
+    assert node.qualify(0) is not None
+    time.sleep(0.2)
     st = node.status(lambda s: s.position_valid, 1.0)
     node.inp("noise 300")
     time.sleep(0.7)

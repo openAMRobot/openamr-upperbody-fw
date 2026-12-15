@@ -6,22 +6,26 @@
  * on the current sense, GPIO inputs and the non-safety outputs. It feeds
  * the portable node (firmware/ctl017/app/ctl017_node.h).
  *
- * Build-verified only, never run on hardware. Lift motion is lane H
- * (PR 4): this image registers no motion module, so the IFX007T
- * half-bridges stay off (INH low) whatever the node is asked to do.
+ * Build-verified and run on the host against a fake HAL only
+ * (tests/ctl017_board); never run on hardware. NO LIFT MOTION: no
+ * half-bridge pins, no PWM, no INH, no homing, no watchdog. Lift motion is
+ * lane H and human-owned. Configuration: board_config.h (one profile).
  */
 #include <string.h>
 
-#include "board_config.h"
-#include "board_pins.h"
-#include "ctl017/ctl017_node.h"
 #include "stm32g4xx_hal.h"
+#include "board_pins.h"
+#include "board_config.h"
+#include "ctl017/ctl017_node.h"
 
-#ifdef BOARD_SUPPLY_ADC_CHANNEL
-#if !defined(BOARD_SUPPLY_PIN_MAX_MV) || (BOARD_SUPPLY_PIN_MAX_MV > 3600)
-#error "Analog supply pin above VDD + 0.3 V (DS12288 Rev 6 Table 20): fix the divider first"
-#endif
-#endif
+_Static_assert(BOARD_CO_NODE_ID == CTL017_NODE_ID, "board node ID must be 0x10 (D-11)");
+_Static_assert(BOARD_CAN_BITRATE_KBPS == 500u, "CAN3 runs at 500 kbit/s (D-11)");
+/* FDCAN1 bit timing below: 170 MHz / 10 / 34 tq = 500 kbit/s. */
+#define BOARD_FDCAN_KERNEL_HZ 170000000u
+#define BOARD_FDCAN_PRESCALER 10u
+#define BOARD_FDCAN_TQ        34u
+_Static_assert(BOARD_FDCAN_KERNEL_HZ / BOARD_FDCAN_PRESCALER / BOARD_FDCAN_TQ == BOARD_CAN_BITRATE_KBPS * 1000u,
+               "FDCAN1 bit timing does not give BOARD_CAN_BITRATE_KBPS");
 
 static FDCAN_HandleTypeDef hfdcan1;
 static TIM_HandleTypeDef htim5;
@@ -41,10 +45,11 @@ static const board_pin_t pin_estop2 = BOARD_ESTOP2_NO;
 static const board_pin_t pin_spare[3] = {BOARD_SPARE1, BOARD_SPARE2, BOARD_SPARE3};
 static const board_pin_t pin_light = BOARD_HEAD_LIGHT;
 static const board_pin_t pin_getac = BOARD_GETAC_EN;
-static const board_pin_t pin_in_a = BOARD_HB_IN_A;
-static const board_pin_t pin_in_b = BOARD_HB_IN_B;
-static const board_pin_t pin_inh_a = BOARD_HB_INH_A;
-static const board_pin_t pin_inh_b = BOARD_HB_INH_B;
+/* IFX007T half-bridges: never assigned in this no-motion image (lane H). */
+static const board_pin_t pin_in_a = BOARD_PIN_NONE;
+static const board_pin_t pin_in_b = BOARD_PIN_NONE;
+static const board_pin_t pin_inh_a = BOARD_PIN_NONE;
+static const board_pin_t pin_inh_b = BOARD_PIN_NONE;
 static const board_pin_t pin_led = BOARD_LED;
 
 void Error_Handler(void);
@@ -202,7 +207,7 @@ static void fdcan_init(void)
     hfdcan1.Init.AutoRetransmission = ENABLE;
     hfdcan1.Init.TransmitPause = DISABLE;
     hfdcan1.Init.ProtocolException = DISABLE;
-    hfdcan1.Init.NominalPrescaler = 10;
+    hfdcan1.Init.NominalPrescaler = BOARD_FDCAN_PRESCALER;
     hfdcan1.Init.NominalSyncJumpWidth = 4;
     hfdcan1.Init.NominalTimeSeg1 = 29;
     hfdcan1.Init.NominalTimeSeg2 = 4;
@@ -334,13 +339,20 @@ static void can_poll(uint32_t now)
  * timer runs in x4 so that the raw count in TPDO2 is visible for the
  * commissioning; the position stays invalid without the full config. */
 static uint8_t tim5_mode;
+static bool tim5_started;
 
 static void tim5_init(uint8_t mode)
 {
     TIM_Encoder_InitTypeDef enc = {0};
-    (void)HAL_TIM_Encoder_Stop(&htim5, TIM_CHANNEL_ALL);
-    (void)HAL_TIM_Encoder_DeInit(&htim5);
+    /* The instance comes first: HAL_TIM_Encoder_Stop and _DeInit use
+     * htim->Instance (review item U21-2). Stop and deinit only a timer that
+     * this function started before. */
     htim5.Instance = TIM5;
+    if (tim5_started) {
+        (void)HAL_TIM_Encoder_Stop(&htim5, TIM_CHANNEL_ALL);
+        (void)HAL_TIM_Encoder_DeInit(&htim5);
+        tim5_started = false;
+    }
     htim5.Init.Prescaler = 0;
     htim5.Init.CounterMode = TIM_COUNTERMODE_UP;
     htim5.Init.Period = 0xFFFFFFFFu;
@@ -370,7 +382,10 @@ static void tim5_init(uint8_t mode)
     }
     /* The counter keeps its value across a mode change; the monitor drops
      * the reference on any change of the edge mode. */
-    (void)HAL_TIM_Encoder_Start(&htim5, TIM_CHANNEL_ALL);
+    if (HAL_TIM_Encoder_Start(&htim5, TIM_CHANNEL_ALL) != HAL_OK) {
+        Error_Handler();
+    }
+    tim5_started = true;
     tim5_mode = mode;
 }
 
@@ -430,6 +445,16 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef *h)
     g.Mode = GPIO_MODE_ANALOG;
     g.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(is.port, &g);
+#ifdef BOARD_SUPPLY_ADC_CHANNEL
+    /* Optional analog supply channel (U21-6): its GPIO analog, no pull. */
+    const board_pin_t sp = BOARD_SUPPLY_PIN;
+    GPIO_InitTypeDef gs = {0};
+    enable_port_clock(sp.port);
+    gs.Pin = sp.pin;
+    gs.Mode = GPIO_MODE_ANALOG;
+    gs.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(sp.port, &gs);
+#endif
 }
 
 static bool adc_read(uint32_t channel, uint32_t *raw)
@@ -474,7 +499,9 @@ static void analog_sample(ctl017_board_inputs_t *in)
 #endif
 }
 
-/* ---- Independent watchdog: lane H, added by the lift motion PR (Evans reviews). ---- */
+/* ---- Independent watchdog: NOT IMPLEMENTED in this image. It is
+ * human-owned (lane H, Evans); the reset-cause bits below only report an
+ * IWDG reset if a later image adds one. ---- */
 
 /* Reset cause bits for 0x2300:02 (proposal, TODO(Evans) encoding):
  * bit 0 pin, 1 brown-out, 2 software, 3 IWDG, 4 WWDG, 5 low power, 6 option byte. */
@@ -526,24 +553,16 @@ static void sample_inputs(ctl017_board_inputs_t *in)
     analog_sample(in);
 }
 
-/* H-bridge: this image has no motion module, so the node never asks for
- * drive. The function still maps a request so PR 4 only adds the PWM;
- * until the pins are assigned nothing is driven. */
+/* H-bridge: this image has no motion module and no half-bridge pins, so
+ * nothing is driven (no PWM, no INH). The motion image (lane H) replaces
+ * this function. The request is read only to keep the interface. */
 static void hbridge_apply(const ctl017_drive_req_t *d)
 {
-    bool pins = pin_in_a.port != NULL && pin_in_b.port != NULL && pin_inh_a.port != NULL &&
-                pin_inh_b.port != NULL;
-    if (!pins || !d->enable || d->dir == 0) {
-        pin_write(&pin_inh_a, false);
-        pin_write(&pin_inh_b, false);
-        pin_write(&pin_in_a, false);
-        pin_write(&pin_in_b, false);
-        return;
-    }
-    /* MOTION STUB: PWM on the active IN pin is lane H (PR 4). Never reached
-     * in this image (ctl017_motion_none keeps enable false). */
+    (void)d;
     pin_write(&pin_inh_a, false);
     pin_write(&pin_inh_b, false);
+    pin_write(&pin_in_a, false);
+    pin_write(&pin_in_b, false);
 }
 
 static void aux_apply(const ctl017_aux_out_t *a, uint32_t now)
@@ -588,7 +607,7 @@ void SysTick_Handler(void)
 void Error_Handler(void)
 {
     __disable_irq();
-    /* Outputs to their safe states, then wait for the watchdog. */
+    /* Outputs to their defined states, then halt (no watchdog in this image). */
     pin_write(&pin_inh_a, false);
     pin_write(&pin_inh_b, false);
     pin_write(&pin_in_a, false);

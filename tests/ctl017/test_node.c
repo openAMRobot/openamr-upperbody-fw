@@ -297,12 +297,38 @@ static void test_short_rpdo_ignored(void)
     CHECK_EQ(N.cmd_result, CTL017_RESULT_NONE);
 }
 
-static void test_position_on_the_wire(void)
+/* Moves the Hall counter by counts, one count per ms. */
+static void move(int32_t counts)
+{
+    int32_t step = (counts > 0) ? 1 : -1;
+    for (int32_t i = 0; i != counts; i += step) {
+        IN.hall_counter = (uint32_t)((int32_t)IN.hall_counter + step);
+        run(1);
+    }
+}
+
+/* U21-3: a stop-sensor edge without Hall movement never sets
+ * POSITION_VALID on the wire. */
+static void test_stationary_edge_no_position_on_the_wire(void)
 {
     setup(true, true);
     IN.stop_raw[1] = true;
-    run(1);
-    /* inputs were settled long ago without a sensor; the edge references */
+    run(150);
+    const co_frame_t *s1 = last(ID_TPDO1);
+    CHECK(!(s1->data[1] & CTL017_FLAG_POSITION_VALID));
+    CHECK(!(s1->data[1] & CTL017_FLAG_AT_STOP));
+    CHECK_EQ(s1->data[2] | (s1->data[3] << 8), 0xFFFF);
+    CHECK_EQ(s1->data[4], CTL017_STOP_NONE);
+}
+
+static void test_position_on_the_wire(void)
+{
+    setup(true, true);
+    /* Lift goes up onto L1175 (Hall movement), then stands: the debounced
+     * edge is a qualifying reference mark. Mark at the 5th count. */
+    move(30);
+    IN.stop_raw[1] = true;
+    move(5);
     run(150);
     const co_frame_t *s1 = last(ID_TPDO1);
     CHECK(s1->data[1] & CTL017_FLAG_POSITION_VALID);
@@ -467,6 +493,7 @@ int main(void)
     RUN(test_invalid_stop_and_unknown_op);
     RUN(test_seq_rules);
     RUN(test_short_rpdo_ignored);
+    RUN(test_stationary_edge_no_position_on_the_wire);
     RUN(test_position_on_the_wire);
     RUN(test_fault_emcy_and_clear);
     RUN(test_aux_over_can);

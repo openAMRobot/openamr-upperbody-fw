@@ -6,8 +6,10 @@
 #   cmake -S firmware/ctl017/board/nucleo_g474re -B build-g474 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 #   cmake --build build-g474
-# CANopen values (TODO(Evans), none compiled in) can be given with
-#   -DCTL017_BOARD_DEFS="BOARD_CO_BASE_NODE=1;BOARD_CO_HB_MS=100;..."
+# Board profile (board_config.h), required:
+#   -DCTL017_BOARD_PROFILE=monitor_fixture   no-motion monitor fixture, CI, NOT deployable
+#   -DCTL017_BOARD_PROFILE=deploy -DCTL017_BOARD_DEFS="BOARD_CO_BASE_NODE=...;..."
+#     every required value given (TODO(Evans)); a missing one stops the build.
 cmake_minimum_required(VERSION 3.16)
 project(ctl017_nucleo_g474re C ASM)
 
@@ -16,6 +18,14 @@ set(REPO ${CMAKE_CURRENT_SOURCE_DIR}/../../../..)
 set(FW ${REPO}/firmware/ctl017)
 set(VENDOR ${CMAKE_CURRENT_SOURCE_DIR}/vendor CACHE PATH "Output of fetch_hal.sh")
 set(CTL017_BOARD_DEFS "" CACHE STRING "Board configuration defines (board_config.h)")
+set(CTL017_BOARD_PROFILE "" CACHE STRING "monitor_fixture or deploy (board_config.h)")
+if(CTL017_BOARD_PROFILE STREQUAL "monitor_fixture")
+  set(_profile_def BOARD_PROFILE_MONITOR_FIXTURE)
+elseif(CTL017_BOARD_PROFILE STREQUAL "deploy")
+  set(_profile_def BOARD_PROFILE_DEPLOY)
+else()
+  message(FATAL_ERROR "CTL017_BOARD_PROFILE must be monitor_fixture (CI, not deployable) or deploy")
+endif()
 set(HAL ${VENDOR}/stm32g4xx_hal_driver)
 set(DEV ${VENDOR}/cmsis_device_g4)
 set(CORE ${VENDOR}/cmsis_core)
@@ -57,7 +67,7 @@ target_compile_options(ctl017_fw PRIVATE -Os -Wall -Wextra -Werror)
 
 add_executable(ctl017.elf board_main.c syscalls.c ${DEV}/Source/Templates/gcc/startup_stm32g474xx.s)
 target_include_directories(ctl017.elf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(ctl017.elf PRIVATE ${CTL017_BOARD_DEFS})
+target_compile_definitions(ctl017.elf PRIVATE ${_profile_def} ${CTL017_BOARD_DEFS})
 target_compile_options(ctl017.elf PRIVATE $<$<COMPILE_LANGUAGE:C>:-Os -Wall -Wextra -Werror>)
 target_link_libraries(ctl017.elf PRIVATE ctl017_fw st_hal)
 target_link_options(ctl017.elf PRIVATE -T${CMAKE_CURRENT_SOURCE_DIR}/stm32g474re_flash.ld -Wl,-Map=ctl017.map)
