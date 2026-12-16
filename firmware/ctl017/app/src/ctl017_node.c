@@ -22,6 +22,16 @@ bool ctl017_node_params_valid(void *ctx, const ctl017_lift_params_t *p)
     return ctl017_monitor_params_valid(p);
 }
 
+static uint16_t permit_timeout_ms(const ctl017_node_t *n)
+{
+#ifdef CTL017_PERMIT_OD
+    return n->app.rpdo_event_ms[2];
+#else
+    (void)n;
+    return CTL017_PERMIT_TIMEOUT_DEFAULT_MS;
+#endif
+}
+
 ctl017_app_result_t ctl017_node_init(ctl017_node_t *n, const ctl017_app_config_t *cfg, ctl017_send_fn send,
                                      void *send_ctx, const ctl017_motion_ops_t *motion, uint8_t counter_bits,
                                      uint32_t now_ms)
@@ -38,6 +48,9 @@ ctl017_app_result_t ctl017_node_init(ctl017_node_t *n, const ctl017_app_config_t
     n->mout.state = CTL017_STATE_INIT;
     n->mout.target_stop_id = CTL017_STOP_NONE;
     n->mout.async_result = CTL017_RESULT_NONE;
+    (void)ctl017_clock_update(&n->clock, now_ms);
+    ctl017_permit_transport_init(&n->permit, permit_timeout_ms(n));
+    n->last_nmt_epoch = ctl017_app_rx_view(&n->app)->link.nmt_epoch;
     n->motion.reset(n->motion.ctx, now_ms);
     ctl017_lift_status_unknown(&n->status);
     return n->init_result;
@@ -57,6 +70,10 @@ static ctl017_motion_in_t motion_in(const ctl017_node_t *n)
     in.rx = ctl017_app_rx_view(&n->app);
     in.link_ok = ctl017_node_link_ok(n);
     in.now_ms = n->now_ms;
+    in.now64_ms = n->clock.now;
+    in.clock_backwards = n->clock.backwards;
+    in.permit = ctl017_permit_transport_view(&n->permit);
+    in.loop_overrun = n->loop_overrun;
     return in;
 }
 
@@ -122,10 +139,29 @@ static void handle_command(ctl017_node_t *n)
     n->cmd_result = r;
 }
 
+/* NMT transitions withdraw the permit and its session (S4). */
+static void track_nmt(ctl017_node_t *n)
+{
+    uint32_t e = ctl017_app_rx_view(&n->app)->link.nmt_epoch;
+    if (e != n->last_nmt_epoch) {
+        n->last_nmt_epoch = e;
+        ctl017_permit_transport_nmt(&n->permit);
+        n->permit.timeout_ms = permit_timeout_ms(n);
+    }
+}
+
 void ctl017_node_rx(ctl017_node_t *n, const co_frame_t *f, uint32_t now_ms)
 {
     n->now_ms = now_ms;
+    (void)ctl017_clock_update(&n->clock, now_ms);
     ctl017_app_rx(&n->app, f, now_ms);
+    track_nmt(n);
+#ifdef CTL017_PERMIT_COB_ID
+    if (!f->ext && !f->rtr && f->id == (uint32_t)(CTL017_PERMIT_COB_ID)) {
+        bool op = ctl017_app_rx_view(&n->app)->link.nmt_state == (uint8_t)CO_NMT_OPERATIONAL;
+        ctl017_permit_transport_frame(&n->permit, f->data, f->dlc, op, n->clock.now);
+    }
+#endif
     handle_command(n);
 }
 
@@ -181,9 +217,17 @@ static void build_status(ctl017_node_t *n)
     s->reset_cause = n->status.reset_cause;
 }
 
+void ctl017_node_report_overrun(ctl017_node_t *n)
+{
+    n->loop_overrun = true;
+}
+
 void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bus_off, uint32_t now_ms)
 {
     n->now_ms = now_ms;
+    (void)ctl017_clock_update(&n->clock, now_ms);
+    track_nmt(n);
+    ctl017_permit_transport_step(&n->permit, n->clock.now, n->clock.backwards);
     if (bus_off && !n->bus_off) {
         n->bus_off_events++;
     }
@@ -199,6 +243,16 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
 
     ctl017_motion_in_t min = motion_in(n);
     n->motion.step(n->motion.ctx, &min, &n->mout);
+    n->loop_overrun = false;
+    if (n->mout.raise_f02) {
+        ctl017_monitor_raise_f02(&n->mon);
+    }
+    if (n->mout.invalidate_position) {
+        ctl017_monitor_invalidate(&n->mon);
+    }
+    if (n->mout.ref_request) {
+        (void)ctl017_monitor_reference_at(&n->mon, n->mout.ref_pos_um, n->mout.ref_dir);
+    }
     if (n->mout.async_result != CTL017_RESULT_NONE && n->have_cmd) {
         n->cmd_result = n->mout.async_result;
     }

@@ -59,7 +59,9 @@ extern "C" {
 
 /* Fault bitmask, bit n-1 = Fn (wire values, F09 is a proposal). */
 #define CTL017_FAULT_F03_OVERCURRENT (1u << 2)
+#define CTL017_FAULT_F04_TIMEOUT     (1u << 3)
 #define CTL017_FAULT_F07_SUPERVISION (1u << 6)
+#define CTL017_FAULT_F08_STANDSTILL  (1u << 7)
 #define CTL017_FAULT_F09_STOP_SENSORS (1u << 8)
 #define CTL017_FAULT_ALL             0x01FFu
 
@@ -151,6 +153,22 @@ typedef struct {
     uint16_t supply_present_mv;    /* 0x2102:10, motor_power_present threshold on the analog supply */
 } ctl017_monitor_params_t;
 
+/* Lift motion parameters, object 0x2103 (lane H build only; PRE-OPERATIONAL,
+ * volatile, 0 = not set, no defaults). TODO(Evans) for every value: they
+ * depend on the DOLD column and the IFX007T stage. The motion module
+ * answers every MOVE_TO_STOP and START_HOMING with cmd_result 13 until all
+ * are set and consistent (docs/safety/lift-motion.md section 6). */
+typedef struct {
+    int32_t switch_distance_um;   /* 0x2103:01 lower to upper end switch */
+    int32_t backoff_um;           /* 0x2103:02 move up off the lower switch before homing down */
+    uint16_t ramp_ms;             /* 0x2103:03 duty ramp from 0 to the set duty */
+    uint16_t neutral_ms;          /* 0x2103:04 both INH low between directions */
+    uint16_t ref_min_run_counts;  /* 0x2103:05 CTL017_REF_MIN_RUN_COUNTS of the deploy image */
+    uint8_t duty_supervisor;      /* 0x2103:06 1 = on, 2 = off (owner choice), 0 = not set */
+    uint16_t duty_window_s;       /* 0x2103:07 rolling window of the operating-duty supervisor */
+    uint16_t duty_on_max_s;       /* 0x2103:08 on-time allowed within the window */
+} ctl017_motion_params_t;
+
 typedef struct {
     int32_t stop_pos_um[CTL017_NUM_STOPS]; /* 0x2100:01..03 */
     /* 0x2101:01..32 in this order (wire types in the OD document) */
@@ -187,6 +205,7 @@ typedef struct {
     bool stop_mode_brake;
     bool rereference_on_sensor;
     ctl017_monitor_params_t mon;/* 0x2102:01..10, lift monitor (this PR) */
+    ctl017_motion_params_t motion; /* 0x2103, lane H build only */
     uint32_t write_count;       /* +1 per accepted SDO write */
 } ctl017_lift_params_t;
 

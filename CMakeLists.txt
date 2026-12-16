@@ -4,7 +4,8 @@
 # Cortex-M4:    cmake -S . -B build-m4 -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 #               (object libraries only, no tests)
 # G474 image: firmware/ctl017/board/nucleo_g474re (own CMake project).
-# Lift motion (lane H) is not part of this build.
+# Lift motion (lane H draft): -DCTL017_LIFT_MOTION=ON, needs the permit
+# object (docs/safety/lift-motion.md). Off by default.
 cmake_minimum_required(VERSION 3.16)
 project(openamr_upperbody_fw C)
 
@@ -19,6 +20,7 @@ option(CTL017_SANITIZE "Build host targets with ASan and UBSan" ON)
 # value is proposed here (TODO(Evans)).
 option(CTL017_PERMIT_OD "Build the firmware libraries with the permit object" OFF)
 set(CTL017_PERMIT_DEFS "" CACHE STRING "Permit contract parameters (TODO(Evans))")
+option(CTL017_LIFT_MOTION "Lane H draft: lift motion core, permit gate, 0x2103 (needs CTL017_PERMIT_OD)" OFF)
 
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion -Wno-sign-conversion)

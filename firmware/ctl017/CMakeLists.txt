@@ -11,7 +11,9 @@ set(CTL017_APP_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/lift_pdo.c
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/lift_motion_none.c
   ${CMAKE_CURRENT_SOURCE_DIR}/app/src/ctl017_node.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/app/src/permit_transport.c
   CACHE INTERNAL "")
+set(CTL017_MOTION_SRC ${CMAKE_CURRENT_SOURCE_DIR}/motion/src/lift_motion_core.c CACHE INTERNAL "")
 set(CTL017_MONITOR_SRC
   ${CMAKE_CURRENT_SOURCE_DIR}/monitor/src/debounce.c
   ${CMAKE_CURRENT_SOURCE_DIR}/monitor/src/lift_monitor.c
@@ -52,4 +54,20 @@ if(CTL017_PERMIT_OD)
   target_compile_definitions(ctl017_iface PUBLIC CTL017_PERMIT_OD)
   target_compile_definitions(ctl017_monitor PUBLIC CTL017_PERMIT_OD)
   target_compile_definitions(ctl017_outputs PUBLIC CTL017_PERMIT_OD)
+endif()
+
+# Lift motion core (lane H draft, docs/safety/lift-motion.md). Always built
+# on the host so its tests run; linked into an image only with
+# CTL017_LIFT_MOTION=ON, which also needs the permit object.
+add_library(ctl017_motion ${_kind} ${CTL017_MOTION_SRC})
+target_include_directories(ctl017_motion PUBLIC motion/include)
+target_link_libraries(ctl017_motion PUBLIC ctl017_app)
+
+if(CTL017_LIFT_MOTION)
+  if(NOT CTL017_PERMIT_OD)
+    message(FATAL_ERROR "CTL017_LIFT_MOTION=ON needs CTL017_PERMIT_OD=ON: the permit gate cannot be switched off")
+  endif()
+  foreach(_t ctl017_iface ctl017_monitor ctl017_outputs ctl017_app ctl017_motion)
+    target_compile_definitions(${_t} PUBLIC CTL017_LIFT_MOTION)
+  endforeach()
 endif()

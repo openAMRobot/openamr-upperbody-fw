@@ -31,7 +31,7 @@ extern "C" {
 #endif
 
 #define CTL017_NODE_ID 0x10u /* P-03 item 29, D-11 */
-#define CTL017_OD_MAX  160u
+#define CTL017_OD_MAX  176u
 
 #ifdef CTL017_PERMIT_OD
 /* Named parameters of the permit contract (docs/ctl017_permit_contract.md).
@@ -133,7 +133,7 @@ typedef struct {
     uint16_t tpdo_inhibit[2], tpdo_event[2];
     uint8_t n_map_rpdo[3], n_map_tpdo[2];
     uint32_t map_rpdo1[3], map_rpdo2[3], map_rpdo3[4], map_tpdo1[7], map_tpdo2[6];
-    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2102, n_sub_2300;
+    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2102, n_sub_2103, n_sub_2300;
     ctl017_status1_t st1;
     ctl017_status2_t st2;
     uint16_t faults;                 /* 0x2002 */

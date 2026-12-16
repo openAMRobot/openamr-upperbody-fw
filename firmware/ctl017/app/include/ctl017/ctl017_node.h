@@ -24,6 +24,8 @@
 #include "ctl017/ctl017_app.h"
 #include "ctl017/lift_monitor.h"
 #include "ctl017/lift_motion.h"
+#include "ctl017/mono_clock.h"
+#include "ctl017/permit_transport.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +50,11 @@ typedef struct {
     uint32_t bus_off_events;
     uint32_t seq_conflicts;
     uint32_t now_ms;
+    ctl017_clock_t clock;     /* the one monotonic clock (lane H) */
+    ctl017_permit_transport_t permit;
+    uint8_t last_nmt_state;
+    uint32_t last_nmt_epoch;
+    bool loop_overrun;        /* reported by the board port for the next step */
     ctl017_lift_status_t status;
 } ctl017_node_t;
 
@@ -64,6 +71,9 @@ const ctl017_drive_req_t *ctl017_node_drive(const ctl017_node_t *n);
 const ctl017_aux_out_t *ctl017_node_aux(const ctl017_node_t *n);
 const ctl017_lift_status_t *ctl017_node_status(const ctl017_node_t *n);
 const ctl017_monitor_view_t *ctl017_node_monitor(const ctl017_node_t *n);
+/* The board port reports that the previous 1 ms step overran its budget
+ * (lane H: the motion core stops and latches F07). */
+void ctl017_node_report_overrun(ctl017_node_t *n);
 /* Heartbeat consumer of the base controller ACTIVE and no bus-off. */
 bool ctl017_node_link_ok(const ctl017_node_t *n);
 /* Parameter validator used for 0x2100, 0x2101 and 0x2102. */
