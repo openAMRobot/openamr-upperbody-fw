@@ -493,6 +493,306 @@ static void test_overrun_in_node(void)
     CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
 }
 
+/* ---- platform-fw #84 consumer vectors (read only, at 7f470f15) ----------
+ * permit_ctl_01_admission, _02_during_motion, _03_recovery, translated as
+ * brief v3 scope item 7 says (fw9-lift-motion-fix Phase 2):
+ *  - permit_timeout_s 0.3 (TEST VALUE) -> 200 ms (0x1402:05 default);
+ *  - abstract wire -> the 6-byte RPDO3 frame, flag 1 / 0, reason 0 NONE;
+ *  - producer_session Sx -> boot identity field Sx; establishing a session is
+ *    the baseline frame of that boot (never a grant), so a vector's first
+ *    "permit seq n" is the frame after the baseline;
+ *  - every reject name (NO_PERMIT, PERMIT_FALSE, PERMIT_EXPIRED,
+ *    PERMIT_DUPLICATE, PERMIT_OUT_OF_ORDER, PERMIT_WRONG_SESSION) -> cmd_result
+ *    0x80; the cause is checked on the transport diagnostics counters;
+ *  - local_ok false -> motor power absent (cmd_result 11);
+ *  - vector times are scaled to the 200 ms timeout (see each case);
+ *  - MOVE_TO_STOP vectors start homed: homing under boot S0 first, then the
+ *    vector's session S1 is a producer boot change.
+ * Differences, kept to the brief v3 rule: duplicate (same seq) does not
+ * withdraw, it only does not refresh; tested as "a duplicate never keeps the
+ * permit alive". producer_restart: seq 1 of S2 is the baseline, so S2 needs
+ * one more forward frame before a grant. */
+#define S0 0x5300u
+#define S1 0x5301u
+#define S2 0x5302u
+
+static void pf(uint16_t boot, uint16_t seq, uint8_t flag)
+{
+    uint8_t d[8] = {flag, (uint8_t)boot, (uint8_t)(boot >> 8), (uint8_t)seq, (uint8_t)(seq >> 8), 0, 0, 0};
+    rx(ID_PERMIT, 6, d);
+}
+
+static bool driving(void)
+{
+    const ctl017_drive_req_t *d = ctl017_node_drive(&N);
+    return d->enable && !d->brake && d->dir != 0 && d->duty_permille > 0u;
+}
+
+static bool stopped(void)
+{
+    return !driving() && N.status.target_stop_id == CTL017_STOP_NONE && N.status.state != CTL017_STATE_MOVING &&
+           N.status.state != CTL017_STATE_HOMING;
+}
+
+/* Vector start state: OPERATIONAL, idle; homed if want_homed (under S0). */
+static void v_start(bool want_homed)
+{
+    setup();
+    PERMIT_ON = false;
+    if (want_homed) {
+        PBOOT = S0;
+        PERMIT_ON = true;
+        run(120);
+        cmd(CTL017_OP_START_HOMING, 0);
+        uint32_t t = 0;
+        while (!(N.status.state == CTL017_STATE_IDLE && (N.status.flags & CTL017_FLAG_POSITION_VALID)) &&
+               t < 30000u) {
+            run(10);
+            t += 10;
+        }
+        CHECK_EQ(N.status.state, CTL017_STATE_IDLE);
+        CHECK(N.status.flags & CTL017_FLAG_POSITION_VALID);
+        PERMIT_ON = false;
+        run(300); /* S0 permit expired */
+        CHECK(!N.permit.valid);
+    }
+}
+
+/* producer_session Sx: the baseline frame of boot Sx. */
+static void session(uint16_t boot, uint16_t seq0)
+{
+    pf(boot, seq0, 1);
+}
+
+static void test_v84_admission(void)
+{
+    for (int k = 0; k < 2; k++) {
+        bool mv = k == 0;
+        uint8_t op = mv ? CTL017_OP_MOVE_TO_STOP : CTL017_OP_START_HOMING;
+        uint8_t st = mv ? 1u : 0u; /* L1175 */
+        uint8_t run_state = mv ? CTL017_STATE_MOVING : CTL017_STATE_HOMING;
+
+        /* no_permit: session, no permit frame */
+        v_start(mv);
+        session(S1, 0);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        CHECK(!driving());
+        /* false: permit value false */
+        v_start(mv);
+        session(S1, 0);
+        uint32_t fr = N.permit.flag_rejects;
+        pf(S1, 1, 0);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        CHECK(N.permit.flag_rejects > fr);
+        CHECK(!driving());
+        /* missing: no session at all */
+        v_start(mv);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* stale: 0.4 s at 0.3 s timeout -> 201 ms at 200 ms */
+        v_start(mv);
+        session(S1, 0);
+        pf(S1, 1, 1);
+        run(1);
+        CHECK(N.permit.valid);
+        uint32_t to = N.permit.timeouts;
+        run(200);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        CHECK(N.permit.timeouts > to);
+        /* duplicate: a repeated seq never keeps the permit alive (brief v3:
+         * no refresh, no withdraw). 0.1 s -> 150 ms; command at 250 ms. */
+        v_start(mv);
+        session(S1, 0);
+        pf(S1, 1, 1);
+        run(150);
+        uint32_t rep = N.permit.repeats;
+        pf(S1, 1, 1);
+        CHECK(N.permit.repeats > rep);
+        run(100);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* out_of_order: seq 5 then 3 withdraws at once */
+        v_start(mv);
+        session(S1, 4);
+        pf(S1, 5, 1);
+        run(100);
+        CHECK(N.permit.valid);
+        uint32_t bw = N.permit.backwards;
+        pf(S1, 3, 1);
+        CHECK(!N.permit.valid);
+        CHECK(N.permit.backwards > bw);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* wrong_session: session S1, frame of S0 */
+        v_start(mv);
+        session(S1, 0);
+        uint32_t bc = N.permit.boot_changes;
+        pf(S0, 1, 1);
+        CHECK(N.permit.boot_changes > bc);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* heartbeat_only (HB_ON stays true in every case) */
+        v_start(mv);
+        run(500);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* valid */
+        v_start(mv);
+        session(S1, 0);
+        pf(S1, 1, 1);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), 0);
+        CHECK_EQ(N.status.state, run_state);
+        CHECK(driving());
+        /* local_check: valid permit, motor power absent */
+        v_start(mv);
+        IN.motor_sense_ok = false;
+        run(20);
+        session(S1, 0);
+        pf(S1, 1, 1);
+        cmd(op, st);
+        run(5);
+        CHECK_EQ(result(), CTL017_RESULT_MOTOR_POWER);
+        CHECK(!driving());
+    }
+}
+
+/* Valid admission under S1 with frames 0 (baseline) and 1. */
+static void v_running(bool mv)
+{
+    v_start(mv);
+    session(S1, 0);
+    pf(S1, 1, 1);
+    cmd(mv ? CTL017_OP_MOVE_TO_STOP : CTL017_OP_START_HOMING, mv ? 2u : 0u); /* L1350 */
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK(driving());
+}
+
+static void test_v84_during_motion(void)
+{
+    for (int k = 0; k < 2; k++) {
+        bool mv = k == 0;
+        /* expiry: frames at 0 and 0.2 s (timeout 0.3) -> 0 and 100 ms
+         * (timeout 200); moving at last+199 ms, stopped at last+200 ms. */
+        v_running(mv);
+        run(95);
+        pf(S1, 2, 1);
+        run(199);
+        CHECK(driving());
+        run(1);
+        CHECK(stopped());
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* withdrawal: flag 0 at 0.1 s */
+        v_running(mv);
+        run(95);
+        pf(S1, 2, 0);
+        run(1);
+        CHECK(stopped());
+        CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+        /* bad frame while moving: seq 5 then 4 */
+        v_start(mv);
+        session(S1, 4);
+        pf(S1, 5, 1);
+        cmd(mv ? CTL017_OP_MOVE_TO_STOP : CTL017_OP_START_HOMING, mv ? 2u : 0u);
+        run(100);
+        CHECK(driving());
+        pf(S1, 4, 1);
+        run(1);
+        CHECK(stopped());
+        /* STOP is accepted without a valid permit, at 0.1 s and at 0.5 s */
+        v_running(mv);
+        run(95);
+        cmd(CTL017_OP_STOP, 0);
+        run(1);
+        CHECK_EQ(result(), 0);
+        CHECK(!driving());
+        run(400);
+        CHECK(!N.permit.valid);
+        cmd(CTL017_OP_STOP, 0);
+        run(1);
+        CHECK_EQ(result(), 0);
+        CHECK(stopped());
+    }
+}
+
+static void test_v84_recovery(void)
+{
+    /* no_resume */
+    v_running(true);
+    run(95);
+    pf(S1, 2, 0);
+    run(1);
+    CHECK(stopped());
+    run(99);
+    pf(S1, 3, 1);
+    run(1);
+    CHECK(N.permit.valid);
+    run(50);
+    pf(S1, 4, 1);
+    run(40);
+    CHECK(stopped()); /* the old target is not resumed */
+    cmd(CTL017_OP_MOVE_TO_STOP, 1);
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK_EQ(N.status.target_stop_id, 1);
+    CHECK(driving());
+
+    /* producer_restart */
+    v_start(true);
+    session(S1, 99);
+    pf(S1, 100, 1);
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(5);
+    CHECK(driving());
+    run(95);
+    pf(S2, 1, 1); /* first frame of the new boot */
+    run(1);
+    CHECK(stopped());
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    run(49);
+    pf(S1, 101, 1); /* old boot again */
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    run(45);
+    pf(S2, 1, 1); /* translation: S2 baseline ... */
+    pf(S2, 2, 1); /* ... then a forward frame grants */
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK(driving());
+
+    /* ctl017_restart: own reset; the first frame after it is a baseline */
+    v_start(false);
+    session(S1, 0);
+    pf(S1, 1, 1);
+    run(5);
+    CHECK(N.permit.valid);
+    nmt(0x81); /* reset node: the board resets the MCU; model it with a fresh node */
+    START_T = T + 1u;
+    setup();
+    START_T = 1000;
+    PERMIT_ON = false;
+    pf(S1, 2, 1);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    CHECK(!driving());
+}
+
 int main(void)
 {
     RUN(test_permit_frames_gate_motion);
@@ -506,5 +806,8 @@ int main(void)
     RUN(test_clock_wrap_in_node);
     RUN(test_clock_backwards_in_node);
     RUN(test_overrun_in_node);
+    RUN(test_v84_admission);
+    RUN(test_v84_during_motion);
+    RUN(test_v84_recovery);
     TEST_MAIN_END();
 }
