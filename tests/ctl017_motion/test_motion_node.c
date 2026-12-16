@@ -33,6 +33,7 @@ static uint32_t T, LAST_HB, LAST_PERMIT, LAST_KA;
 static bool HB_ON, PERMIT_ON, KA_ON;
 static uint16_t PBOOT, PSEQ;
 static uint8_t SEQ, KA_OP, KA_STOP;
+static bool BUS_OFF;
 static int64_t POS_NM;
 static uint32_t DRIVE_MS;
 static uint32_t START_T = 1000;
@@ -155,7 +156,7 @@ static void run(uint32_t ms)
             LAST_KA = T;
         }
         plant();
-        ctl017_node_step(&N, &IN, false, T);
+        ctl017_node_step(&N, &IN, BUS_OFF, T);
     }
 }
 
@@ -793,6 +794,129 @@ static void test_v84_recovery(void)
     CHECK(!driving());
 }
 
+/* Brief v3 Tests: "delayed and replayed command after a producer or
+ * consumer restart" (spec 4.4, platform-sw #159 on this side). A command
+ * frame that arrives after the restart, before the new session has two
+ * forward frames, is refused with 0x80; a keep-alive repeat of the old
+ * seq never starts motion. The residual window (new boot already granted,
+ * then the old frame arrives with a new seq) is accepted: LiftCommand has
+ * no boot identity, OD-5. That case is pinned here so a change is visible;
+ * it is not a claim that #159 is resolved. */
+/* The last command frame again, same seq (a replay or a keep-alive). */
+static void rx_last_cmd_again(void)
+{
+    uint8_t d[3] = {SEQ, KA_OP, KA_STOP};
+    rx(ID_RPDO1, 3, d);
+}
+
+static void test_delayed_command_after_restart(void)
+{
+    /* consumer: NMT reset communication, delayed command right after */
+    v_start(true);
+    session(S1, 0);
+    pf(S1, 1, 1);
+    run(5);
+    CHECK(N.permit.valid);
+    nmt(0x82);
+    run(1);
+    CHECK(!N.permit.valid);
+    nmt(0x01);
+    run(1);
+    cmd(CTL017_OP_MOVE_TO_STOP, 2); /* delayed frame */
+    run(5);
+    /* FINDING F-2: refused, but with 12 HEARTBEAT_STALE, not the 0x80 that
+     * spec 4.4 states: reset communication also resets the heartbeat
+     * consumer and that check comes first in admit_common(). */
+    CHECK_EQ(result(), CTL017_RESULT_HEARTBEAT_STALE);
+    CHECK(!driving());
+    pf(S1, 2, 1); /* first frame after the transition: baseline only */
+    rx_last_cmd_again();
+    run(5);
+    CHECK(!driving());
+    pf(S1, 3, 1); /* session holds again; the keep-alive repeat is no command */
+    rx_last_cmd_again();
+    run(20);
+    CHECK(!driving());
+
+    /* producer: boot change, delayed command before the new grant */
+    v_start(true);
+    session(S1, 0);
+    pf(S1, 1, 1);
+    run(5);
+    pf(S2, 1, 1);
+    cmd(CTL017_OP_MOVE_TO_STOP, 1);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    CHECK(!driving());
+    pf(S2, 2, 1);
+    rx_last_cmd_again(); /* replayed with the same seq: keep-alive, ignored */
+    run(20);
+    CHECK(!driving());
+
+    /* residual window, OD-5: the new boot has granted, a delayed frame with
+     * a new seq is indistinguishable from a fresh command. */
+    cmd(CTL017_OP_MOVE_TO_STOP, 1);
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK(driving());
+}
+
+/* Brief v3 Tests: CAN bus-off and recovery, and a saturated IS reading,
+ * end to end in the lane H node (the core tests use a flag in the
+ * harness). Periodic permit frames (50 ms) keep the permit valid.
+ * Bus-off during a move: drive off at once, F07 latched, position kept, no
+ * resume after recovery; CLEAR_FAULT then a new command moves again.
+ * Saturated ADC during a move: drive off, F03, position invalid. */
+static void v_running_fed(void)
+{
+    v_start(true);
+    PBOOT = S2;
+    PERMIT_ON = true;
+    run(120);
+    CHECK(N.permit.valid);
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK(driving());
+}
+
+static void test_bus_off_and_adc_saturated_in_node(void)
+{
+    v_running_fed();
+    run(50);
+    CHECK(driving());
+    BUS_OFF = true;
+    run(1);
+    CHECK(!driving());
+    run(300);
+    BUS_OFF = false;
+    run(500);
+    CHECK(!driving());
+    CHECK_EQ(N.status.state, CTL017_STATE_FAULT);
+    CHECK(N.status.faults & CTL017_FAULT_F07_SUPERVISION);
+    CHECK(N.status.flags & CTL017_FLAG_POSITION_VALID);
+    CHECK(ctl017_node_link_ok(&N));
+    cmd(CTL017_OP_CLEAR_FAULT, 0);
+    run(5);
+    CHECK_EQ(N.status.faults & CTL017_FAULT_F07_SUPERVISION, 0);
+    CHECK(!driving()); /* no resume */
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(5);
+    CHECK_EQ(result(), 0);
+    CHECK(driving());
+
+    v_running_fed();
+    run(150); /* past the inrush blanking */
+    CHECK(driving());
+    IN.isense_saturated = true;
+    run(200);
+    CHECK(!driving());
+    CHECK(N.status.faults & CTL017_FAULT_F03_OVERCURRENT);
+    CHECK(!(N.status.flags & CTL017_FLAG_POSITION_VALID));
+    IN.isense_saturated = false;
+    PERMIT_ON = false;
+}
+
 int main(void)
 {
     RUN(test_permit_frames_gate_motion);
@@ -809,5 +933,7 @@ int main(void)
     RUN(test_v84_admission);
     RUN(test_v84_during_motion);
     RUN(test_v84_recovery);
+    RUN(test_delayed_command_after_restart);
+    RUN(test_bus_off_and_adc_saturated_in_node);
     TEST_MAIN_END();
 }
