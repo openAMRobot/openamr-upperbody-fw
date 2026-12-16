@@ -752,6 +752,31 @@ static void test_f01_clear_needs_fresh_mark(void)
     check_needs_fresh_mark();
 }
 
+/* Brief v3 scope item 4 (D6): a Hall supply loss clears the reference even
+ * at confirmed standstill, where no F05 is raised. The position must not
+ * come back when the supply returns: only a fresh qualifying mark (homing)
+ * restores it. Added by fw9-lift-motion-fix: no test failed when the
+ * unreference() on supply loss was removed (mutation M8). */
+static void test_supply_blip_at_standstill_keeps_position_invalid(void)
+{
+    cfg_complete();
+    start();
+    qualify_at_l1000_up();
+    run(200); /* standstill: moving false, no F05 on loss */
+    CHECK(V()->position_valid);
+    CHECK(!V()->moving);
+    IN.hall_supply_ok = false;
+    run(1);
+    CHECK(!V()->position_valid);
+    CHECK_EQ(V()->faults, 0);
+    IN.hall_supply_ok = true;
+    run(1);
+    CHECK(!V()->position_valid);
+    run(200);
+    CHECK(!V()->position_valid);
+    CHECK_EQ(V()->faults, 0);
+}
+
 static void test_f05_clear_needs_fresh_mark(void)
 {
     cfg_complete();
@@ -842,6 +867,7 @@ int main(void)
     RUN(test_direction_parameter);
     RUN(test_config_change_unreferences);
     RUN(test_hall_supply);
+    RUN(test_supply_blip_at_standstill_keeps_position_invalid);
     RUN(test_end_switches);
     RUN(test_analog);
     RUN(test_inputs_bits);
