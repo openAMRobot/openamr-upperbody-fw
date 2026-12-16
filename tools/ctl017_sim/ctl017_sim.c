@@ -221,6 +221,16 @@ int main(int argc, char **argv)
     while (!stop_flag && (duration_s <= 0 || (now_ms() - t0) < (uint32_t)(duration_s * 1000.0))) {
         struct pollfd p[2] = {{fd, POLLIN, 0}, {stdin_open ? 0 : -1, POLLIN, 0}};
         int n = poll(p, 2, 1);
+        /* 1 ms tick, caught up if the loop was late. Done before a frame is
+         * delivered so that frames and steps share one time base: a frame
+         * stamped with the wall clock ahead of the last step made the next
+         * step look like time going backwards (F07 in the lane H build). */
+        uint32_t now = now_ms();
+        while ((uint32_t)(now - last_tick) >= 1u) {
+            last_tick++;
+            model_tick();
+            ctl017_node_step(&node, &inp, bus_off, last_tick);
+        }
         if (n > 0 && (p[0].revents & POLLIN) != 0) {
             struct can_frame cf;
             if (read(fd, &cf, sizeof(cf)) == (ssize_t)sizeof(cf)) {
@@ -231,7 +241,7 @@ int main(int argc, char **argv)
                 f.id = cf.can_id & (f.ext ? CAN_EFF_MASK : CAN_SFF_MASK);
                 f.dlc = cf.can_dlc;
                 memcpy(f.data, cf.data, sizeof(f.data));
-                ctl017_node_rx(&node, &f, now_ms());
+                ctl017_node_rx(&node, &f, last_tick);
             }
         }
         if (n > 0 && stdin_open && (p[1].revents & (POLLIN | POLLHUP)) != 0) {
@@ -257,15 +267,8 @@ int main(int argc, char **argv)
             perror("poll");
             break;
         }
-        /* 1 ms tick, caught up if the loop was late. */
-        uint32_t now = now_ms();
-        while ((uint32_t)(now - last_tick) >= 1u) {
-            last_tick++;
-            model_tick();
-            ctl017_node_step(&node, &inp, bus_off, last_tick);
-        }
         if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {
-            (void)ctl017_node_init(&node, &cfg, can_send, &fd, NULL, 32, now_ms());
+            (void)ctl017_node_init(&node, &cfg, can_send, &fd, NULL, 32, last_tick);
         }
     }
     close(fd);
