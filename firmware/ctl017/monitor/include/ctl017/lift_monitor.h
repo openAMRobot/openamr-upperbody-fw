@@ -162,6 +162,23 @@ const ctl017_monitor_view_t *ctl017_monitor_view(const ctl017_monitor_t *m);
 uint16_t ctl017_monitor_clear_faults(ctl017_monitor_t *m);
 /* True if a stop edge at this step would qualify as a reference mark. */
 bool ctl017_monitor_edge_qualifies(const ctl017_monitor_t *m);
+/* Motion module requests (lane H). Each is applied by the node right after
+ * the motion step.
+ *  - invalidate: drop the reference (position invalid until a new mark).
+ *  - raise_f02: latch F02 (Hall count inconsistent with the commanded
+ *    motion: wrong direction, implausible rate, stroke mismatch).
+ *  - reference_at: take a reference at pos_um if the current step saw a
+ *    Hall-moved edge in direction dir (reference contract 1.2.1, used by
+ *    homing at the lower end switch). Returns true if the mark was taken. */
+void ctl017_monitor_invalidate(ctl017_monitor_t *m);
+void ctl017_monitor_raise_f02(ctl017_monitor_t *m);
+bool ctl017_monitor_reference_at(ctl017_monitor_t *m, int32_t pos_um, int8_t dir);
+/* Minimum Hall run for a reference mark: the motion parameter
+ * ref_min_run_counts (0x2103:06) when set, else CTL017_REF_MIN_RUN_COUNTS
+ * for the no-motion image. The motion module refuses to move while the
+ * parameter is unset (cmd_result 13). */
+uint32_t ctl017_monitor_ref_min_run(const ctl017_monitor_t *m);
+
 /* Lets the motion module raise F05 while it drives (Hall supply lost while
  * moving is also detected from the Hall activity alone). */
 void ctl017_monitor_set_driving(ctl017_monitor_t *m, bool driving);

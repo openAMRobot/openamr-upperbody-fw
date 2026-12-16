@@ -42,6 +42,16 @@ extern "C" {
 /* cmd_result 13: motion is not available in this build (no motion module).
  * Proposal, code number TODO(Evans) to confirm with D11. */
 #define CTL017_RESULT_NOT_AVAILABLE 13u
+/* cmd_result codes of the motion module (D11, Evans 15 Dec 2026). */
+#define CTL017_RESULT_POSITION_INVALID 2u
+#define CTL017_RESULT_FAULT_ACTIVE     3u
+#define CTL017_RESULT_LIMIT_ACTIVE     4u
+#define CTL017_RESULT_BUSY             5u
+#define CTL017_RESULT_RECOVERY         6u
+#define CTL017_RESULT_HOMING_PRECOND   8u
+#define CTL017_RESULT_MOTOR_POWER      11u
+#define CTL017_RESULT_HEARTBEAT_STALE  12u
+#define CTL017_RESULT_NO_PERMIT        0x80u
 
 /* Drive request to the board port. dir: +1 up, -1 down, 0 off. */
 typedef struct {
@@ -51,12 +61,28 @@ typedef struct {
     bool brake;                /* both low sides on (stop_mode_brake) */
 } ctl017_drive_req_t;
 
+/* Lift permit as the CANopen transport hands it to the motion core
+ * (docs/safety/lift-motion.md section 4). The transport has already checked
+ * length, flag, boot identity, sequence, NMT state and freshness; the core
+ * only reads the result. Without a transport (CTL017_PERMIT_OD off) the
+ * node passes an all-zero view: no permit (fail closed). */
+typedef struct {
+    bool valid;                /* fresh, in-session, flag == 1 */
+    uint32_t generation;       /* +1 on every grant after a loss and every new session */
+    uint16_t producer_boot;    /* boot identity of the current session */
+    uint8_t reason;            /* copied from the last frame, never interpreted */
+} ctl017_permit_view_t;
+
 typedef struct {
     const ctl017_monitor_view_t *mon;
     const ctl017_lift_params_t *params;
     const ctl017_iface_rx_t *rx;   /* link state, raw lift command, permit record */
     bool link_ok;                  /* heartbeat consumer ACTIVE and no bus-off */
     uint32_t now_ms;
+    uint64_t now64_ms;             /* the node's one monotonic clock (ctl017/mono_clock.h) */
+    bool clock_backwards;          /* the clock saw time going backwards this tick */
+    ctl017_permit_view_t permit;   /* normalized by the transport; all zero = no permit */
+    bool loop_overrun;             /* the board port reports the previous 1 ms step overran */
 } ctl017_motion_in_t;
 
 typedef struct {
@@ -68,6 +94,15 @@ typedef struct {
     bool busy;                 /* move, homing or stopping in progress */
     uint8_t async_result;      /* CTL017_RESULT_NONE, or a result to report for the current seq */
     ctl017_drive_req_t drive;
+    /* Requests to the monitor, applied by the node after step(). */
+    bool invalidate_position;  /* drop the monitor reference (Hall edge at rest, stall, ...) */
+    bool raise_f02;            /* Hall inconsistent with the command (wrong direction, rate, stroke) */
+    bool ref_request;          /* take a reference at ref_pos_um if the edge qualifies (homing) */
+    int8_t ref_dir;            /* direction the mark must have been reached in */
+    int32_t ref_pos_um;
+    /* Diagnostics (lane H, 0x2104). */
+    uint8_t diag_cfg_missing;          /* first missing configuration group, 0 = complete */
+    uint32_t diag_hall_at_rest, diag_stops_permit_loss;
 } ctl017_motion_out_t;
 
 typedef struct {

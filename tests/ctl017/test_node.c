@@ -140,6 +140,9 @@ static ctl017_app_config_t config(void)
     c.tpdo_event_ms[0] = 100;
     c.tpdo_event_ms[1] = 100;
     c.rpdo1_event_timer_ms = 300;
+#ifdef CTL017_PERMIT_OD
+    c.permit_event_timer_ms = 200; /* test value; the permit build requires it */
+#endif
     c.product_code = 0x11;
     c.revision = 0x00010000u;
     return c;

@@ -119,7 +119,13 @@ bool ctl017_monitor_edge_qualifies(const ctl017_monitor_t *m)
     uint16_t quiet = m->lp->standstill_quiet_ms;
     uint32_t qwin = (quiet != 0u) ? quiet : VEL_WINDOW_MS;
     return m->v.last_dir != 0 && m->v.last_hall_change_ms != 0u &&
-           (uint32_t)(m->now_ms - m->v.last_hall_change_ms) < qwin && m->run_counts >= CTL017_REF_MIN_RUN_COUNTS;
+           (uint32_t)(m->now_ms - m->v.last_hall_change_ms) < qwin && m->run_counts >= ctl017_monitor_ref_min_run(m);
+}
+
+uint32_t ctl017_monitor_ref_min_run(const ctl017_monitor_t *m)
+{
+    uint16_t p = m->lp->motion.ref_min_run_counts;
+    return (p != 0u) ? p : CTL017_REF_MIN_RUN_COUNTS;
 }
 
 static void unreference(ctl017_monitor_t *m)
@@ -456,6 +462,32 @@ void ctl017_monitor_step(ctl017_monitor_t *m, const ctl017_board_inputs_t *in, u
         }
     }
     m->v.at_stop_id = at;
+}
+
+void ctl017_monitor_invalidate(ctl017_monitor_t *m)
+{
+    unreference(m);
+    m->v.position_um = 0;
+    m->v.at_stop_id = CTL017_STOP_NONE;
+}
+
+void ctl017_monitor_raise_f02(ctl017_monitor_t *m)
+{
+    raise(m, CTL017_FAULT_F02_HALL, 0);
+}
+
+bool ctl017_monitor_reference_at(ctl017_monitor_t *m, int32_t pos_um, int8_t dir)
+{
+    if (!m->v.hall_config_complete || !m->v.hall_supply_ok || (m->v.faults & CTL017_MONITOR_FAULTS) != 0u ||
+        dir == 0 || m->v.last_dir != dir || !ctl017_monitor_edge_qualifies(m)) {
+        return false;
+    }
+    m->referenced = true;
+    m->ref_count = m->v.hall_count;
+    m->ref_pos_um = pos_um;
+    m->v.position_valid = true;
+    m->v.position_um = pos_um;
+    return true;
 }
 
 uint16_t ctl017_monitor_clear_faults(ctl017_monitor_t *m)

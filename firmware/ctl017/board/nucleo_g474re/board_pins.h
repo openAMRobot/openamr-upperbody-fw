@@ -46,10 +46,16 @@ typedef struct {
 #define BOARD_ISENSE_ADC_CHANNEL ADC_CHANNEL_7
 #define BOARD_LED         {GPIOA, GPIO_PIN_5}
 
+/* IFX007T half-bridges (lane H motion image only; owner pin map, checked
+ * against ST open pin data GPIO-STM32G47x 16 Dec 2026): */
+#define BOARD_IFX_IN_U    {GPIOA, GPIO_PIN_7}   /* TIM3_CH2 AF2 */
+#define BOARD_IFX_IN_V    {GPIOB, GPIO_PIN_6}   /* TIM4_CH1 AF2 */
+#define BOARD_IFX_INH_U   {GPIOB, GPIO_PIN_10}  /* GPIO output */
+#define BOARD_IFX_INH_V   {GPIOB, GPIO_PIN_4}   /* GPIO output (NJTRST after reset) */
+
 /* Every other assignment (stop sensors, end switches, Hall supply, motor
  * supply sense, second E-stop NO, spares, head light, Getac enable, the
  * optional analog supply channel) is in board_config.h, per profile.
- * The IFX007T half-bridge pins are not assigned in this no-motion image
- * (lane H). */
+ * The no-motion image does not use the IFX007T pins above. */
 
 #endif /* CTL017_BOARD_PINS_H */

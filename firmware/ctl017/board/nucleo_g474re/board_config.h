@@ -58,6 +58,8 @@
 #define BOARD_FIXTURE_INHIBIT_100US  100u   /* 0x1800:03, 0x1801:03 = 10 ms (proposal) */
 #define BOARD_FIXTURE_EVENT_MS       100u   /* 0x1800:05, 0x1801:05 (proposal) */
 #define BOARD_FIXTURE_RPDO1_MS       300u   /* 0x1400:05 (proposal) */
+#define BOARD_FIXTURE_IFX_PWM_HZ     20000u /* TEST VALUE, TODO(Evans) IFX007T frequency */
+#define BOARD_FIXTURE_PERMIT_MS      200u   /* 0x1402:05, permit build only (contract 15 Dec 2026) */
 #define BOARD_FIXTURE_PRODUCT        0xF1C70017u /* 0x1018:02 fixture marker, not a product code */
 #define BOARD_FIXTURE_REVISION       0x00000001u /* 0x1018:03 fixture marker */
 
@@ -67,6 +69,8 @@
 #define BOARD_CO_INHIBIT_100US   BOARD_FIXTURE_INHIBIT_100US
 #define BOARD_CO_EVENT_MS        BOARD_FIXTURE_EVENT_MS
 #define BOARD_CO_RPDO1_MS        BOARD_FIXTURE_RPDO1_MS
+#define BOARD_CO_PERMIT_MS       BOARD_FIXTURE_PERMIT_MS
+#define BOARD_IFX_PWM_HZ         BOARD_FIXTURE_IFX_PWM_HZ
 #define BOARD_CO_PRODUCT         BOARD_FIXTURE_PRODUCT
 #define BOARD_CO_REVISION        BOARD_FIXTURE_REVISION
 
@@ -112,6 +116,12 @@
 #endif
 #ifndef BOARD_CO_RPDO1_MS
 #error "Deploy profile: BOARD_CO_RPDO1_MS (0x1400:05) is required"
+#endif
+#if defined(CTL017_LIFT_MOTION) && !defined(BOARD_IFX_PWM_HZ)
+#error "Deploy profile with lift motion: BOARD_IFX_PWM_HZ (IFX007T PWM frequency) is required"
+#endif
+#if defined(CTL017_PERMIT_OD) && !defined(BOARD_CO_PERMIT_MS)
+#error "Deploy profile with the permit object: BOARD_CO_PERMIT_MS (0x1402:05 permit freshness timeout) is required"
 #endif
 #ifndef BOARD_CO_PRODUCT
 #error "Deploy profile: BOARD_CO_PRODUCT (0x1018:02) is required"

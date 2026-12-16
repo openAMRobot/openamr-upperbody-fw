@@ -134,6 +134,7 @@ _Static_assert(CTL017_PERMIT_OD_INDEX >= 0x2000 && CTL017_PERMIT_OD_INDEX <= 0x5
                    CTL017_PERMIT_OD_INDEX != 0x2002 && CTL017_PERMIT_OD_INDEX != 0x2010 &&
                    CTL017_PERMIT_OD_INDEX != 0x2011 && CTL017_PERMIT_OD_INDEX != 0x2100 &&
                    CTL017_PERMIT_OD_INDEX != 0x2101 && CTL017_PERMIT_OD_INDEX != 0x2102 &&
+                   CTL017_PERMIT_OD_INDEX != 0x2103 && CTL017_PERMIT_OD_INDEX != 0x2104 &&
                    CTL017_PERMIT_OD_INDEX != 0x2300,
                "permit index must be a free manufacturer index");
 _Static_assert(CTL017_PERMIT_COB_ID >= 0x081 && CTL017_PERMIT_COB_ID <= 0x57F &&
@@ -204,6 +205,8 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
     a->n_sub_2101 = 32;
     a->n_sub_2102 = 10;
     a->n_sub_2300 = 9;
+    a->n_sub_2103 = 8;
+    a->n_sub_2104 = 10;
     co_od_entry_t *e;
 
     /* ---- CiA 301 communication area ---- */
@@ -397,6 +400,50 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
             b.ok = false;
         }
     }
+
+#ifdef CTL017_LIFT_MOTION
+    /* Lift motion parameters (lane H draft; volatile, 0 = not set, no
+     * defaults; docs/safety/lift-motion.md section 6). */
+    add(&b, 0x2103, 0, U8, CO_A_CONST, false, &a->n_sub_2103, "Motion parameters: highest sub-index", NULL);
+    {
+        ctl017_motion_params_t *m = &c->motion;
+        const struct {
+            uint8_t type;
+            void *p;
+            const char *n;
+        } xp[] = {
+            {I32, &m->switch_distance_um, "switch_distance_um (lower to upper end switch)"},
+            {I32, &m->backoff_um, "homing back-off from the lower switch (um)"},
+            {U16, &m->ramp_ms, "duty ramp (ms)"},
+            {U16, &m->neutral_ms, "neutral before reversal (ms)"},
+            {U16, &m->ref_min_run_counts, "ref_min_run_counts (CTL017_REF_MIN_RUN_COUNTS)"},
+            {U8, &m->duty_supervisor, "operating-duty supervisor (1 on, 2 off)"},
+            {U16, &m->duty_window_s, "operating-duty window (s)"},
+            {U16, &m->duty_on_max_s, "operating-duty on-time per window (s)"},
+        };
+        for (uint8_t i = 0; i < (uint8_t)(sizeof(xp) / sizeof(xp[0])); i++) {
+            e = add(&b, 0x2103, (uint8_t)(i + 1u), xp[i].type, CO_A_RW_PREOP, false, xp[i].p, xp[i].n,
+                    write_lift_param);
+            param(e, "lift owner (TODO(Evans))");
+        }
+        if (sizeof(xp) / sizeof(xp[0]) != a->n_sub_2103) {
+            b.ok = false;
+        }
+    }
+    /* Lane H diagnostics (read only). Sub 2 is the permit reason byte copied
+     * from the last permit frame (D20); never interpreted here. */
+    add(&b, 0x2104, 0, U8, CO_A_CONST, false, &a->n_sub_2104, "Lift motion diagnostics: highest sub-index", NULL);
+    add(&b, 0x2104, 1, U8, CO_A_RO, false, &a->lh_permit_valid, "Permit valid (transport)", NULL);
+    add(&b, 0x2104, 2, U8, CO_A_RO, false, &a->lh_permit_reason, "Permit reason (last frame, byte 5)", NULL);
+    add(&b, 0x2104, 3, U16, CO_A_RO, false, &a->lh_permit_boot, "Permit producer boot identity", NULL);
+    add(&b, 0x2104, 4, U32, CO_A_RO, false, &a->lh_permit_generation, "Permit generation", NULL);
+    add(&b, 0x2104, 5, U32, CO_A_RO, false, &a->lh_permit_len_rejects, "Permit length rejects", NULL);
+    add(&b, 0x2104, 6, U32, CO_A_RO, false, &a->lh_permit_seq_rejects, "Permit repeat/backwards/boot changes", NULL);
+    add(&b, 0x2104, 7, U32, CO_A_RO, false, &a->lh_permit_timeouts, "Permit timeouts", NULL);
+    add(&b, 0x2104, 8, U8, CO_A_RO, false, &a->lh_cfg_missing, "Motion config: first missing group (0 = complete)", NULL);
+    add(&b, 0x2104, 9, U32, CO_A_RO, false, &a->lh_hall_at_rest, "Hall edges at standstill", NULL);
+    add(&b, 0x2104, 10, U32, CO_A_RO, false, &a->lh_stops_permit_loss, "Stops on permit loss", NULL);
+#endif
 
     /* Diagnostics */
     add(&b, 0x2300, 0, U8, CO_A_CONST, false, &a->n_sub_2300, "Diagnostics: highest sub-index", NULL);

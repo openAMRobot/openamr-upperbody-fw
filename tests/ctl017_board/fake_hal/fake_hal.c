@@ -15,7 +15,8 @@
 GPIO_TypeDef fake_gpioa = {.name = 'A'}, fake_gpiob = {.name = 'B'}, fake_gpioc = {.name = 'C'},
              fake_gpiod = {.name = 'D'};
 FDCAN_GlobalTypeDef fake_fdcan1;
-TIM_TypeDef fake_tim5;
+TIM_TypeDef fake_tim5, fake_tim3, fake_tim4;
+IWDG_TypeDef fake_iwdg;
 ADC_TypeDef fake_adc1;
 uint32_t fake_reset_flags;
 
@@ -32,6 +33,8 @@ void fake_hal_reset(void)
     }
     memset(&fake_fdcan1, 0, sizeof(fake_fdcan1));
     memset(&fake_tim5, 0, sizeof(fake_tim5));
+    memset(&fake_tim3, 0, sizeof(fake_tim3));
+    memset(&fake_tim4, 0, sizeof(fake_tim4));
     memset(&fake_adc1, 0, sizeof(fake_adc1));
     fake_reset_flags = 1u; /* pin reset */
     fake.adc_value[ADC_CHANNEL_VREFINT] = 1500u; /* 3000 mV with the fake formula */
@@ -410,4 +413,70 @@ uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *h)
 {
     uint32_t ch = h->Instance->channel;
     return ch < FAKE_ADC_CHANNELS ? fake.adc_value[ch] : 0u;
+}
+
+/* ---- TIM PWM and IWDG (lane H motion image) ---- */
+/* The no-motion image has no PWM MSP; the motion image overrides this. */
+__attribute__((weak)) void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *h)
+{
+    (void)h;
+}
+
+HAL_StatusTypeDef HAL_TIM_PWM_Init(TIM_HandleTypeDef *h)
+{
+    if (h->Instance == NULL) {
+        violation("HAL_TIM_PWM_Init without instance");
+        return HAL_ERROR;
+    }
+    rec(h->Instance == TIM3 ? "HAL_TIM_PWM_Init TIM3" : "HAL_TIM_PWM_Init TIM4");
+    HAL_TIM_PWM_MspInit(h);
+    h->Instance->ARR = h->Init.Period;
+    h->Instance->PSC = h->Init.Prescaler;
+    fake.pwm_inits++;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_TIM_PWM_ConfigChannel(TIM_HandleTypeDef *h, TIM_OC_InitTypeDef *oc, uint32_t ch)
+{
+    if (oc->Pulse != 0u) {
+        violation("PWM channel configured with a non-zero initial pulse");
+    }
+    h->Instance->CCR[ch / 4u] = oc->Pulse;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *h, uint32_t ch)
+{
+    h->Instance->pwm_on[ch / 4u] = true;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_TIM_PWM_Stop(TIM_HandleTypeDef *h, uint32_t ch)
+{
+    h->Instance->pwm_on[ch / 4u] = false;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_IWDG_Init(IWDG_HandleTypeDef *h)
+{
+    rec("HAL_IWDG_Init");
+    fake.iwdg_started = true;
+    fake.iwdg_pr = h->Init.Prescaler;
+    fake.iwdg_rlr = h->Init.Reload;
+    fake.last_refresh_tick = fake.tick;
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h)
+{
+    (void)h;
+    if (!fake.iwdg_started) {
+        violation("IWDG refresh before init");
+    }
+    fake.iwdg_refreshes++;
+    fake.last_refresh_tick = fake.tick;
+    if (fake.on_refresh != NULL) {
+        fake.on_refresh();
+    }
+    return HAL_OK;
 }

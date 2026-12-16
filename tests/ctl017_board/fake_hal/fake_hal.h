@@ -36,6 +36,12 @@ typedef struct {
     bool fdcan_started;
     uint32_t fdcan_prescaler, fdcan_tq;
     bool tim5_started, tim5_msp_done;
+    /* lane H motion image */
+    bool iwdg_started;
+    uint32_t iwdg_pr, iwdg_rlr, iwdg_refreshes;
+    uint32_t last_refresh_tick;
+    int pwm_inits;
+    void (*on_refresh)(void);
     uint32_t tim5_inits, tim5_mode;
     uint32_t adc_value[FAKE_ADC_CHANNELS];
     uint32_t adc_reads[FAKE_ADC_CHANNELS];

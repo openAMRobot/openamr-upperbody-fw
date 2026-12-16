@@ -25,7 +25,7 @@ One RECORD in the manufacturer area, received by RPDO3 (communication 0x1402, ma
 | 1 | permit flag | UNSIGNED`CTL017_PERMIT_FLAG_BITS` | 0 = no permit. Which non-zero values mean "permit" is the owner's call (see 4.5). |
 | 2 | producer boot identity | UNSIGNED`CTL017_PERMIT_BOOT_BITS` | changes on every base controller boot |
 | 3 | sequence | UNSIGNED`CTL017_PERMIT_SEQ_BITS` | +1 per transmission within a boot |
-| 4 | reason | UNSIGNED`CTL017_PERMIT_REASON_BITS` | why the permit is missing; 0 = UNKNOWN (I8 rule) |
+| 4 | reason | UNSIGNED`CTL017_PERMIT_REASON_BITS` | why the permit is missing; values in 4.6 (0 = NONE, 1 = UNKNOWN) |
 
 Access type is `rww`, meaning RPDO only. An SDO write is refused with abort 0x08000021, so no diagnostic tool can inject a permit. 0x1402 and 0x1602 are const. They follow the build parameters and cannot be remapped on the bus.
 
@@ -78,7 +78,9 @@ Whatever the choice: when the boot identity changes, a permit seen before the re
 Whatever the choice: any value other than the agreed "permit" code is no permit.
 
 ### 4.6 Reason codes
-The base controller knows why the permit is missing (base moving, an arm not STOWED, fault, inhibit, boot). The rule is STOWED only: CARRY is no permitted pose, and there is no automatic resume after STOP. CTL-017 copies the reason into its status so the operator sees why a command was refused. The table belongs in I8 next to the BaseAuxStatus reason requested by the platform lead. 0 is UNKNOWN.
+The base controller knows why the permit is missing (base moving, an arm not STOWED, fault, inhibit, boot). The rule is STOWED only: CARRY is no permitted pose, and there is no automatic resume after STOP. CTL-017 copies the reason into its status so the operator sees why a command was refused. The table belongs in I8 next to the BaseAuxStatus reason requested by the platform lead.
+
+Values (I8 lift permit design v0, Evans 15 Dec 2026): 0 NONE, 1 UNKNOWN, 2 BASE_MOVING, 3 BASE_FEEDBACK_INVALID, 4 ARM_STATUS_MISSING, 5 ARM_STATUS_STALE, 6 ARM_POSE_UNSAFE, 7 ARM_MOTION_ACTIVE, 8 ARM_CONTROLLER_FAULT, 9 BASE_FAULT, 10 CTL017_LINK_LOST. CTL-017 copies the value into 0x2104:02 (lane H build) and does not interpret it. Earlier text said "0 is UNKNOWN"; that is replaced by this table.
 
 ## 5. Behaviour of the CANopen layer (this branch)
 
@@ -88,7 +90,7 @@ The base controller knows why the permit is missing (base moving, an arm not STO
 | Same content again (duplicate) | `rx_count` +1, `rx_ms` updated | none |
 | Sequence lower than the previous one | copied as is | none. Judging the order is the lift owner's job. |
 | Frame shorter than the mapping | ignored, RPDO length counter +1 | EMCY 0x8210 once (communication error) |
-| Frame longer than the mapping | first bytes used | EMCY 0x8220 |
+| Frame longer than the mapping | first bytes used | EMCY 0x8220. The lane H permit transport (`permit_transport.c`) rejects any length other than 6: no permit (docs/safety/lift-motion.md section 4) |
 | Not OPERATIONAL | ignored (PDO rule) | none |
 | Any NMT transition or reset communication | `valid = false`, content kept for diagnostics | new `nmt_epoch` |
 | SDO write to the permit object | refused, abort 0x08000021 | none |

@@ -394,8 +394,14 @@ static void fixture_no_assigned_pins(void)
     /* Only PA5 (LED), PA11/12 (FDCAN), PB2/PC12 (Hall), PC1 (ISENSE). */
     for (int i = 0; i < 16; i++) {
         bool ok_a = (i == 5 || i == 11 || i == 12);
+        bool ok_b = (i == 2);
+#ifdef CTL017_LIFT_MOTION
+        /* Motion image: plus the IFX007T pins PA7, PB6, PB10, PB4. */
+        ok_a = ok_a || i == 7;
+        ok_b = ok_b || i == 6 || i == 10 || i == 4;
+#endif
         CHECK(fake_gpioa.configured[i] == ok_a);
-        CHECK(fake_gpiob.configured[i] == (i == 2));
+        CHECK(fake_gpiob.configured[i] == ok_b);
         CHECK(fake_gpioc.configured[i] == (i == 1 || i == 12));
         CHECK(!fake_gpiod.configured[i]);
     }
@@ -498,6 +504,70 @@ static void deploy_supply_channel(void)
 }
 #endif
 
+
+#ifdef CTL017_LIFT_MOTION
+/* ---- lane H motion image ----------------------------------------------
+ * Pin-level evidence against the fake HAL: INH low and IN at 0 from reset
+ * until a permitted command, IWDG started and refreshed every loop, the
+ * exchange contract change (MOVE_TO_STOP now reports a motion result). */
+static uint32_t BAD_PIN_TICKS, INH_HIGH_TICKS, MAX_REFRESH_GAP, LAST_REFRESH;
+static void watch_pins(uint32_t t)
+{
+    bool inh_u = (fake_gpiob.odr & GPIO_PIN_10) != 0u;
+    bool inh_v = (fake_gpiob.odr & GPIO_PIN_4) != 0u;
+    if (inh_u != inh_v) {
+        BAD_PIN_TICKS++;
+    }
+    if (fake_tim3.CCR[1] != 0u && fake_tim4.CCR[0] != 0u) {
+        BAD_PIN_TICKS++;
+    }
+    if (inh_u) {
+        INH_HIGH_TICKS++;
+    }
+    if (fake.iwdg_started) {
+        if (t - fake.last_refresh_tick > MAX_REFRESH_GAP) {
+            MAX_REFRESH_GAP = t - fake.last_refresh_tick;
+        }
+    }
+    (void)LAST_REFRESH;
+    on_tick(t); /* the scripted bus */
+}
+
+static void motion_image_safe_start(void)
+{
+    prepare();
+    BAD_PIN_TICKS = INH_HIGH_TICKS = MAX_REFRESH_GAP = 0;
+    fake.on_tick = watch_pins;
+    uint32_t t = at_params(10);
+    at_nmt(t + 5, 0x01);
+    uint8_t mv[3] = {1, CTL017_OP_START_HOMING, 0};
+    at_frame(t + 400, ID_RPDO1, 3, mv);
+    CHECK_EQ(run_board(t + 700), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    CHECK(fake_hal_find("Error_Handler", 0) < 0);
+    /* Gpio first (INH low), then the timers, then the watchdog. */
+    int g = fake_hal_find("HAL_TIM_PWM_Init TIM3", 0);
+    int w = fake_hal_find("HAL_IWDG_Init", 0);
+    CHECK(g > 0 && w > g);
+    CHECK_EQ(fake.pwm_inits, 2);
+    CHECK(fake_tim3.pwm_on[1] && fake_tim4.pwm_on[0]);
+    CHECK_EQ(fake_tim3.ARR, 170000000u / 20000u - 1u);
+    CHECK_EQ(fake.iwdg_pr, 0);
+    CHECK_EQ(fake.iwdg_rlr, 799);
+    CHECK(fake.iwdg_refreshes >= t + 600u);
+    CHECK(MAX_REFRESH_GAP <= 1u);
+    /* No permit frame on this bus: the homing command is refused and the
+     * bridge never turns on. */
+    CHECK_EQ(INH_HIGH_TICKS, 0);
+    CHECK_EQ(BAD_PIN_TICKS, 0);
+    CHECK_EQ(fake_tim3.CCR[1], 0);
+    CHECK_EQ(fake_tim4.CCR[0], 0);
+    const fake_frame_t *s1 = last_tx(ID_TPDO1);
+    CHECK(s1 != NULL);
+    CHECK(s1->data[6] == CTL017_RESULT_NOT_AVAILABLE || s1->data[6] == 0x80u);
+}
+#endif
+
 int main(void)
 {
     ISOLATED(startup_order_and_loop);
@@ -508,6 +578,9 @@ int main(void)
     ISOLATED(nmt_reset);
 #ifdef BOARD_PROFILE_MONITOR_FIXTURE
     ISOLATED(fixture_no_assigned_pins);
+#endif
+#ifdef CTL017_LIFT_MOTION
+    ISOLATED(motion_image_safe_start);
 #endif
 #ifdef BOARD_PROFILE_DEPLOY
     ISOLATED(deploy_position_on_the_wire);
