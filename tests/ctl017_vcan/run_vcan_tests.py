@@ -29,7 +29,12 @@ def main():
         print("SKIPPED: missing " + ", ".join(missing))
         return SKIP
     here = os.path.dirname(os.path.abspath(__file__))
-    return subprocess.call([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", here])
+    # "motion" (lane H build) runs only the motion file; default runs the rest.
+    if len(sys.argv) > 1 and sys.argv[1] == "motion":
+        targets = [os.path.join(here, "test_ctl017_motion_vcan.py")]
+    else:
+        targets = [here, "--ignore", os.path.join(here, "test_ctl017_motion_vcan.py")]
+    return subprocess.call([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"] + targets)
 
 
 if __name__ == "__main__":
