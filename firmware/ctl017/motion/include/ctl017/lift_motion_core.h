@@ -91,6 +91,8 @@ typedef struct {
     int32_t upper_release_hall;
     uint16_t mon_faults0;     /* monitor faults latched when the command was accepted */
     int32_t lower_edge_hall;
+    bool lower_released;      /* back-off: the lower switch opened */
+    int32_t best_hall;        /* furthest Hall count reached in the commanded direction */
     /* output stage: neutral before reversal, ramp */
     int8_t last_dir_out;      /* last non-zero direction driven */
     bool out_off;             /* INH low on both half-bridges */

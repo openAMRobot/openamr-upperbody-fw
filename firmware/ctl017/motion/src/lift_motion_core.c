@@ -230,12 +230,30 @@ static void start_phase(ctl017_motion_core_t *c, ctl017_motion_phase_t ph, int8_
     c->set_duty = duty;
     c->phase_start = in->now64_ms;
     c->phase_hall0 = in->mon->hall_count;
+    c->best_hall = in->mon->hall_count;
+    c->lower_released = false;
     c->wrong_counts = 0;
     c->win_start = in->now64_ms;
     c->win_hall0 = in->mon->hall_count;
     c->last_hall_change = in->now64_ms;
     c->oc_active = false;
     c->standstill = false;
+}
+
+/* Stop the lift is at, from the Hall position only (no stop sensors are
+ * assumed, S5.5): homed, position valid, within stop_tol_um. */
+static uint8_t at_stop(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
+{
+    const ctl017_monitor_view_t *m = in->mon;
+    if (!c->homed || !m->position_valid || in->params->stop_tol_um <= 0) {
+        return CTL017_STOP_NONE;
+    }
+    for (uint8_t k = 0; k < CTL017_NUM_STOPS; k++) {
+        if (abs32(m->position_um - in->params->stop_pos_um[k]) <= in->params->stop_tol_um) {
+            return k;
+        }
+    }
+    return CTL017_STOP_NONE;
 }
 
 /* ---- S3 commands ------------------------------------------------------- */
@@ -303,7 +321,7 @@ static uint8_t cmd_move(ctl017_motion_core_t *c, uint8_t stop_id, const ctl017_m
     if (!m->position_valid) {
         return CTL017_RESULT_POSITION_INVALID;
     }
-    if (m->at_stop_id == stop_id) {
+    if (at_stop(c, in) == stop_id) {
         return 0u; /* S3.4: accepted no-op, nothing moves */
     }
     if (!m->motor_power_present) {
@@ -313,11 +331,6 @@ static uint8_t cmd_move(ctl017_motion_core_t *c, uint8_t stop_id, const ctl017_m
     int8_t dir = (int8_t)((dist > 0) ? 1 : -1);
     if ((dir > 0 && m->upper_limit) || (dir < 0 && m->lower_limit)) {
         return CTL017_RESULT_LIMIT_ACTIVE;
-    }
-    if (abs32(dist) <= p->stop_tol_um) {
-        /* Within tolerance but not confirmed by the stop sensor: a short
-         * move in the same direction re-approaches it. */
-        dir = (int8_t)((dist >= 0) ? 1 : -1);
     }
     accept(c, in);
     c->target = stop_id;
@@ -416,10 +429,12 @@ static bool supervise_hall(ctl017_motion_core_t *c, const ctl017_motion_in_t *in
     const ctl017_monitor_view_t *m = in->mon;
     uint64_t now = in->now64_ms;
     bool homing = homing_phase(c->phase);
-    int32_t moved = m->hall_count - c->phase_hall0;
-
-    /* Wrong direction: counts against the commanded direction. */
-    int32_t against = (c->dir > 0) ? -moved : moved;
+    /* Wrong direction: counts back from the furthest point reached in the
+     * commanded direction (catches a reversal in mid-run too). */
+    if ((c->dir > 0 && m->hall_count > c->best_hall) || (c->dir < 0 && m->hall_count < c->best_hall)) {
+        c->best_hall = m->hall_count;
+    }
+    int32_t against = (c->dir > 0) ? c->best_hall - m->hall_count : m->hall_count - c->best_hall;
     if (against >= (int32_t)p->wrong_dir_counts) {
         c->pending_f02 = true;
         lose_position(c);
@@ -480,6 +495,7 @@ static bool supervise_current(ctl017_motion_core_t *c, const ctl017_motion_in_t 
         c->oc_since = now;
     }
     if (ctl017_expired(now, c->oc_since, p->overcurrent_ms)) {
+        lose_position(c); /* F03: position invalid, only START_HOMING recovers */
         abnormal_stop(c, CTL017_FAULT_F03_OVERCURRENT, CTL017_RESULT_FAULT_ACTIVE, now);
         return true;
     }
@@ -532,20 +548,21 @@ static void phase_move(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
     const ctl017_monitor_view_t *m = in->mon;
     const ctl017_lift_params_t *p = in->params;
     uint64_t now = in->now64_ms;
-    if (m->at_stop_id == c->target) {
-        begin_stop(c, false, true, now); /* arrival: brake (stop_mode_brake) */
-        return;
-    }
-    /* An end switch in the direction of travel, or the target passed by
-     * more than the sensor overrun without the stop sensor: the position
-     * does not match the column. */
+    /* An end switch in the direction of travel, or a lost position: the
+     * Hall position does not match the column (F02, position invalid). */
     bool limit = (c->dir > 0) ? m->upper_limit : m->lower_limit;
-    int32_t past = (c->dir > 0) ? m->position_um - p->stop_pos_um[c->target]
-                                : p->stop_pos_um[c->target] - m->position_um;
-    if (limit || !m->position_valid || past > p->stop_tol_um + p->sensor_overrun_um) {
+    if (limit || !m->position_valid) {
         c->pending_f02 = true;
         lose_position(c);
         abnormal_stop(c, 0u, CTL017_RESULT_FAULT_ACTIVE, now);
+        return;
+    }
+    /* Arrival: the remaining distance in the direction of travel is within
+     * the stop lead (braking distance, TODO(Evans) bench value). */
+    int32_t remaining = (c->dir > 0) ? p->stop_pos_um[c->target] - m->position_um
+                                     : m->position_um - p->stop_pos_um[c->target];
+    if (remaining <= p->stop_lead_um) {
+        begin_stop(c, false, true, now);
     }
 }
 
@@ -558,7 +575,11 @@ static void phase_backoff(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
         abnormal_stop(c, 0u, CTL017_RESULT_FAULT_ACTIVE, in->now64_ms);
         return;
     }
-    if (!m->lower_limit && m->hall_count - c->phase_hall0 >= um_to_counts(p, p->motion.backoff_um)) {
+    if (!m->lower_limit && !c->lower_released) {
+        c->lower_released = true;
+        c->lower_edge_hall = m->hall_count;
+    }
+    if (c->lower_released && m->hall_count - c->lower_edge_hall >= um_to_counts(p, p->motion.backoff_um)) {
         /* Off the switch by the back-off distance: commanded stop, then the
          * down phase after confirmed standstill (neutral before reversal). */
         begin_stop(c, false, false, in->now64_ms);
@@ -704,7 +725,12 @@ static void compute_drive(ctl017_motion_core_t *c, const ctl017_motion_in_t *in,
     uint64_t el = now - c->run_start;
     uint32_t duty = c->set_duty;
     if (el < p->motion.ramp_ms) {
-        duty = (uint32_t)((uint64_t)c->set_duty * el / p->motion.ramp_ms);
+        /* (el + 1): the first driven tick already has a non-zero duty, so
+         * INH high never comes with both IN low (that would brake). */
+        duty = (uint32_t)((uint64_t)c->set_duty * (el + 1u) / p->motion.ramp_ms);
+        if (duty == 0u) {
+            duty = 1u;
+        }
     }
     d->enable = true;
     d->dir = c->dir;
@@ -791,6 +817,10 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
             c->after_stop = CTL017_PH_IDLE;
             c->abnormal = true;
             c->async_result = !in->permit.valid ? CTL017_RESULT_NO_PERMIT : CTL017_RESULT_FAULT_ACTIVE;
+            if (!in->link_ok) {
+                c->faults |= CTL017_FAULT_F07_SUPERVISION; /* D12: homing includes its pause */
+                c->async_result = CTL017_RESULT_HEARTBEAT_STALE;
+            }
         }
         if (in->clock_backwards || in->loop_overrun) {
             c->faults |= CTL017_FAULT_F07_SUPERVISION;
