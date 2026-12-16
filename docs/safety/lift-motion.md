@@ -4,7 +4,7 @@ Status: draft for review by Evans (lift owner). Not for hardware. Built only wit
 
 Nothing in this document is a safety function. The hardwired stop chain removes the motor stage supply on its own (D6, D13). This firmware stops on its own conditions as well, but it does not replace the chain, and no claim of a performance level is made.
 
-Sources: CAN3 lift message set and decisions D1 to D20 (`inputs/evans-documents.md`), rc.2 firmware design (`inputs/rc2-firmware-2026-12-03.md`), the permit contract values of 15 Dec 2026, `docs/ctl017-monitor.md` and `docs/ctl017_permit_contract.md` of the base branch (#22, 176d0e1).
+Sources: the CAN3 lift message set and lift decisions D1 to D20, the rc.2 firmware design of 3 Dec 2026, the permit contract values of 15 Dec 2026, `docs/ctl017-monitor.md` and `docs/ctl017_permit_contract.md` of the base branch (#22, 176d0e1).
 
 Section numbers below are cited in the code as "Sx".
 
