@@ -22,3 +22,16 @@ endif()
 ctl017_test(test_monitor)
 ctl017_test(test_aux_outputs)
 ctl017_test(test_node)
+
+# No-motion equivalence (brief v3 Tests): with every lane H option off the
+# node must behave exactly like the base branch 176d0e1. equiv_trace.c drives
+# a fixed scenario through the base public API; its output hash was taken
+# from the base sources (golden/no_motion_176d0e1.sha256).
+if(NOT CTL017_PERMIT_OD AND NOT CTL017_LIFT_MOTION)
+  add_executable(equiv_trace equiv_trace.c)
+  target_link_libraries(equiv_trace PRIVATE ctl017_app)
+  add_test(NAME test_no_motion_equiv
+    COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:equiv_trace> -DOUT=${CMAKE_CURRENT_BINARY_DIR}/no_motion.trace
+            -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/golden/no_motion_176d0e1.sha256
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_trace.cmake)
+endif()

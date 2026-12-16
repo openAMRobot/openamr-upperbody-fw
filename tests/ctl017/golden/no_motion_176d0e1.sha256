@@ -1,0 +1,5 @@
+# SHA-256 and line count of the output of tests/ctl017/equiv_trace.c built
+# against the base branch sources (176d0e1, host, Debug, ASan+UBSan).
+# Regenerate only if the base changes: build equiv_trace.c against that
+# base and run it. The trace itself (about 26 MB) is not committed.
+3ce5ac9b33a321a8cedd2c1151d950afc2f9df874904585f97cbfe275bfeb889 673884
