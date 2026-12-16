@@ -634,6 +634,9 @@ int main(void)
     cfg.tpdo_inhibit_100us[0] = cfg.tpdo_inhibit_100us[1] = (uint16_t)BOARD_CO_INHIBIT_100US;
     cfg.tpdo_event_ms[0] = cfg.tpdo_event_ms[1] = (uint16_t)BOARD_CO_EVENT_MS;
     cfg.rpdo1_event_timer_ms = (uint16_t)BOARD_CO_RPDO1_MS;
+#ifdef CTL017_PERMIT_OD
+    cfg.permit_event_timer_ms = (uint16_t)BOARD_CO_PERMIT_MS;
+#endif
     cfg.product_code = BOARD_CO_PRODUCT;
     cfg.revision = BOARD_CO_REVISION;
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, NULL, 32, HAL_GetTick());

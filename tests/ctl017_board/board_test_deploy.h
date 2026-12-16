@@ -16,6 +16,7 @@
 #define BOARD_CO_INHIBIT_100US 100u
 #define BOARD_CO_EVENT_MS      100u
 #define BOARD_CO_RPDO1_MS      300u
+#define BOARD_CO_PERMIT_MS       200u
 #define BOARD_CO_PRODUCT       0x7E570017u
 #define BOARD_CO_REVISION      0x7E570001u
 

@@ -8,3 +8,14 @@ function(ctl017_motion_test name)
 endfunction()
 
 ctl017_motion_test(test_motion_core)
+ctl017_motion_test(test_permit_transport)
+
+# End-to-end on the frame level: only in the lane H build.
+if(CTL017_LIFT_MOTION)
+  ctl017_motion_test(test_motion_node)
+endif()
+
+add_executable(test_board_iwdg test_board_iwdg.c)
+target_include_directories(test_board_iwdg PRIVATE ${CMAKE_SOURCE_DIR}/tests/ctl017
+                                                   ${CMAKE_SOURCE_DIR}/firmware/ctl017/board/nucleo_g474re)
+add_test(NAME test_board_iwdg COMMAND test_board_iwdg)

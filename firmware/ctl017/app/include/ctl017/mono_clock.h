@@ -10,8 +10,10 @@
  *
  * A step of the 32-bit tick larger than half its range is not taken as a
  * forward step: it is time going backwards. The extended value then does
- * not move and `backwards` is set for that update; callers treat it as
- * stale (docs/safety/lift-motion.md, section 7).
+ * not move, `backwards` is set for that update and the 32-bit base is
+ * re-synchronised to the new tick, so later ticks advance again from the
+ * held value. Callers treat that update as stale: the permit is withdrawn
+ * and an active run stops with F07 (docs/safety/lift-motion.md, section 7).
  */
 #ifndef CTL017_MONO_CLOCK_H
 #define CTL017_MONO_CLOCK_H
@@ -38,6 +40,7 @@ static inline uint64_t ctl017_clock_update(ctl017_clock_t *c, uint32_t tick)
     uint32_t d = tick - c->last;
     if (d > 0x80000000u) {
         c->backwards = true;
+        c->last = tick; /* resync; time never goes back */
         return c->now;
     }
     c->backwards = false;
