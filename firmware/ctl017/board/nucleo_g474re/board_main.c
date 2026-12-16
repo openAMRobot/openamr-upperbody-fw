@@ -7,9 +7,10 @@
  * the portable node (firmware/ctl017/app/ctl017_node.h).
  *
  * Build-verified and run on the host against a fake HAL only
- * (tests/ctl017_board); never run on hardware. NO LIFT MOTION: no
- * half-bridge pins, no PWM, no INH, no homing, no watchdog. Lift motion is
- * lane H and human-owned. Configuration: board_config.h (one profile).
+ * (tests/ctl017_board); never run on hardware. The default image has NO
+ * LIFT MOTION: no half-bridge pins, no PWM, no INH, no homing, no watchdog.
+ * The lane H draft (CTL017_LIFT_MOTION, human-owned) adds them.
+ * Configuration: board_config.h (one profile).
  */
 #include <string.h>
 
@@ -51,9 +52,23 @@ static const board_pin_t pin_getac = BOARD_GETAC_EN;
 #ifdef CTL017_LIFT_MOTION
 /* IFX007T half-bridges (lane H draft, owner pin map): IN U PA7 TIM3_CH2,
  * IN V PB6 TIM4_CH1, INH U PB10, INH V PB4. IN pins start as GPIO low and
- * become timer outputs only after the timers exist with CCR 0. PB4 is
- * NJTRST after reset (SWD unaffected); configuring it as an output ends
- * JTAG use of the pin. */
+ * become timer outputs only after the timers exist with CCR 0.
+ *
+ * Reset levels (RM0440 Rev 9; review of #26). "INH low at reset" is NOT
+ * guaranteed by the MCU:
+ * - PB4 (INH V) is NJTRST after reset, AF with internal pull-up: GPIOB
+ *   PUPDR resets to 0x0000 0100, MODER to 0xFFFF FEBF (p. 355, 356, 348,
+ *   2092). PB4 is also UCPD1_CC2: the dead-battery Rd (5.1 kOhm pull-down)
+ *   is controlled by the voltage on PA10 (UCPD1_DBCC2) and is enabled after
+ *   reset until PWR_CR3.UCPD1_DBDIS is set (p. 255, 2063, 2092). So INH V
+ *   rests pulled up, or undefined where the Rd fights the pull-up.
+ * - PB10 (INH U) and PA7 (IN U) reset to analog mode, no pull: floating.
+ * - PB6 (IN V) resets to analog, no pull, and is also UCPD1_CC1 with the
+ *   dead-battery Rd controlled by PA9 (UCPD1_DBCC1): floating or pulled down.
+ * board_bridge_safe_early() drives all four low as the first thing main()
+ * does. The window from reset to that point is a hardware item (OD-7:
+ * external pull-downs on both INH lines, or INH V off PB4).
+ * Configuring PB4 as an output ends JTAG use of the pin (SWD unaffected). */
 static const board_pin_t pin_in_a = BOARD_IFX_IN_U;
 static const board_pin_t pin_in_b = BOARD_IFX_IN_V;
 static const board_pin_t pin_inh_a = BOARD_IFX_INH_U;
@@ -514,9 +529,8 @@ static void analog_sample(ctl017_board_inputs_t *in)
 #endif
 }
 
-/* ---- Independent watchdog: NOT IMPLEMENTED in this image. It is
- * human-owned (lane H, Evans); the reset-cause bits below only report an
- * IWDG reset if a later image adds one. ---- */
+/* ---- Independent watchdog: only in the lane H motion image (iwdg_init,
+ * human-owned, Evans); the default image has none. ---- */
 
 /* Reset cause bits for 0x2300:02 (proposal, TODO(Evans) encoding):
  * bit 0 pin, 1 brown-out, 2 software, 3 IWDG, 4 WWDG, 5 low power, 6 option byte. */
@@ -625,6 +639,45 @@ static bool pwm_timer(TIM_HandleTypeDef *h, TIM_TypeDef *inst, uint32_t ch)
     oc.OCFastMode = TIM_OCFAST_DISABLE;
     oc.OCIdleState = TIM_OCIDLESTATE_RESET;
     return HAL_TIM_PWM_ConfigChannel(h, &oc, ch) == HAL_OK && HAL_TIM_PWM_Start(h, ch) == HAL_OK;
+}
+
+/* ---- Early safe state (lane H, review of #26) ------------------------------
+ * First code in main(), before HAL_Init, clock setup and any other
+ * peripheral: only the GPIOA/GPIOB bus clocks are enabled (needed to write
+ * the pins; the core still runs on the 16 MHz HSI reset clock). Order:
+ * INH U low, INH V low (ODR written low before the pin becomes an output,
+ * pull-up removed), then IN U low, IN V low. Only then the PWR bus clock and
+ * UCPD1_DBDIS.
+ *
+ * Why UCPD1_DBDIS: the dead-battery Rd on PB4 (UCPD1_CC2) and PB6
+ * (UCPD1_CC1) depends on the voltage on PA10/PA9, which this board does not
+ * define, so it is not a dependable pull-down. RM0440 p. 255 recommends
+ * disabling it in all cases. With it off, INH V and IN V are set only by
+ * the push-pull output and a high INH V is not loaded by 5.1 kOhm. Set
+ * after INH V is driven, so removing the Rd never leaves PB4 to the pull-up.
+ *
+ * PB4_PUPEN (FLASH_OPTR bit 22) exists only on Category 4 devices (DEV_ID
+ * 0x479; RM0440 p. 162, 2095). The STM32G474 is Category 3 (Table 1,
+ * p. 75), where bit 22 is DBANK (p. 112). So the bit is read and reported
+ * (0x2104:12) only when DEV_ID is 0x479, else 0xFF = not present. Option
+ * bytes are never programmed here. */
+#define BOARD_DEV_ID_CAT4 0x479u
+#define BOARD_OPTR_BIT22  (1UL << 22)
+static uint16_t boot_dev_id;
+static uint8_t boot_pb4_pupen = 0xFFu;
+
+static void board_bridge_safe_early(void)
+{
+    pin_output(&pin_inh_a, false);
+    pin_output(&pin_inh_b, false);
+    pin_output(&pin_in_a, false);
+    pin_output(&pin_in_b, false);
+    __HAL_RCC_PWR_CLK_ENABLE();
+    HAL_PWREx_DisableUCPDDeadBattery();
+    boot_dev_id = (uint16_t)HAL_GetDEVID();
+    if (boot_dev_id == BOARD_DEV_ID_CAT4) {
+        boot_pb4_pupen = (READ_BIT(FLASH->OPTR, BOARD_OPTR_BIT22) != 0u) ? 1u : 0u;
+    }
 }
 
 /* Called after gpio_init(): INH and IN are already GPIO low. On failure
@@ -750,6 +803,9 @@ void Error_Handler(void)
 
 int main(void)
 {
+#ifdef CTL017_LIFT_MOTION
+    board_bridge_safe_early(); /* before HAL_Init and the clock setup */
+#endif
     HAL_Init();
     bool hse = clock_config();
     gpio_init();
@@ -779,6 +835,10 @@ int main(void)
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, NULL, 32, HAL_GetTick());
 #endif
     node.status.reset_cause = cause;
+#ifdef CTL017_LIFT_MOTION
+    node.app.lh_dev_id = boot_dev_id;
+    node.app.lh_pb4_pupen = boot_pb4_pupen;
+#endif
     tim5_init(CTL017_HALL_EDGES_X4);
 #ifdef CTL017_LIFT_MOTION
     pwm_init();
@@ -819,8 +879,9 @@ int main(void)
         led_apply(now, hse);
 #ifdef CTL017_LIFT_MOTION
         /* Refreshed once per completed loop: a stuck loop resets the MCU
-         * within the IWDG time, and reset leaves INH low (pull-down, GPIO
-         * reset state is analog / input). */
+         * within the IWDG time. After the reset INH is NOT held low by the
+         * MCU (INH V PB4 pulled up, INH U PB10 floating) until
+         * board_bridge_safe_early() runs; see the pin comment and OD-7. */
         (void)HAL_IWDG_Refresh(&hiwdg);
 #endif
         if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {

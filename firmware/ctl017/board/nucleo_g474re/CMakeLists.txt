@@ -66,8 +66,8 @@ target_include_directories(ctl017_fw PUBLIC
   ${FW}/canopen/include ${FW}/iface/include ${FW}/monitor/include ${FW}/outputs/include ${FW}/app/include
   ${FW}/motion/include)
 # Lane H draft motion image: -DCTL017_LIFT_MOTION=ON, needs the permit object
-# (CTL017_PERMIT_OD=ON and CTL017_PERMIT_DEFS as in the host build). Never
-# built on hardware in this work package (no arm-none-eabi-gcc on the runner).
+# (CTL017_PERMIT_OD=ON and CTL017_PERMIT_DEFS as in the host build).
+# Cross-compiles with arm-none-eabi-gcc; never run on hardware.
 option(CTL017_LIFT_MOTION "Lane H draft lift motion image" OFF)
 option(CTL017_PERMIT_OD "Permit object" OFF)
 set(CTL017_PERMIT_DEFS "" CACHE STRING "Permit contract parameters")

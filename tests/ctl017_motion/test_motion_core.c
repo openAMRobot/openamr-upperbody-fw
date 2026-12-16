@@ -725,6 +725,132 @@ static void test_standstill_timeout_f08(void)
     CHECK(!h.out.homed);
 }
 
+/* ---- core-side position invalidation (review of #26) -------------------- */
+
+/* The monitor stand-in keeps position_valid (hold_valid). The core must still
+ * drop homed itself, request the invalidation, refuse moves with 10 and not
+ * get homed back from CLEAR_FAULT or from the still-valid monitor flag. Only
+ * START_HOMING restores it. */
+static void expect_core_invalidated(H *h, uint16_t cleared_fault)
+{
+    CHECK(h_drive_off(h));
+    CHECK(h->invalidate_seen > 0u);
+    CHECK(h->v.position_valid); /* the monitor did not drop it: the core did */
+    CHECK(!h->core.homed);
+    CHECK(!h->out.homed);
+    CHECK(h->out.recovery_required);
+    h_until_idle(h, 3000);
+    h_run(h, 60);
+    CHECK(h_drive_off(h));
+    CHECK(!h->out.homed);
+    /* A latched core fault (F03/F04/F08) answers 3 before 6 (admission order). */
+    uint8_t pre = (cleared_fault != 0u) ? CTL017_RESULT_FAULT_ACTIVE : CTL017_RESULT_RECOVERY;
+    CHECK_EQ(h_cmd(h, CTL017_OP_MOVE_TO_STOP, 2), pre);
+    CHECK_EQ(h_cmd(h, CTL017_OP_MOVE_TO_STOP, 0), pre);
+    h->v.faults = 0; /* monitor CLEAR_FAULT */
+    CHECK_EQ(h->ops.clear_faults(h->ops.ctx, h_in(h)) & cleared_fault, 0);
+    h_run(h, 200);
+    CHECK(h->v.position_valid);
+    CHECK(!h->out.homed);
+    CHECK(h->out.recovery_required);
+    CHECK_EQ(h_cmd(h, CTL017_OP_MOVE_TO_STOP, 2), CTL017_RESULT_RECOVERY);
+    uint32_t before = h->enable_ms;
+    h_run(h, 300);
+    CHECK_EQ(h->enable_ms, before);
+    h->hold_valid = false;
+    CHECK(h_home(h)); /* only START_HOMING recovers */
+    CHECK_EQ(h_cmd(h, CTL017_OP_MOVE_TO_STOP, 2), 0);
+}
+
+static void test_core_invalidates_without_monitor(void)
+{
+    /* F02 stall. With the default 100 ms rate window the rate check trips
+     * before the 200 ms stall check; a wider window makes the stall branch
+     * the one that fires (checked: stops_on_supervision and the timing). */
+    H a;
+    enter(&a, ST_MOVE_UP);
+    a.hold_valid = true;
+    a.p.hall_window_ms = 1000;
+    a.core.win_start = a.now;
+    a.stuck = true;
+    for (int i = 0; i < 2000 && h_driving(&a); i++) {
+        h_tick(&a);
+    }
+    CHECK(a.f02_seen > 0u);
+    CHECK_EQ(a.core.stops_on_supervision, 1u);
+    a.stuck = false;
+    expect_core_invalidated(&a, 0u);
+
+    /* F02 wrong direction */
+    H b;
+    enter(&b, ST_MOVE_UP);
+    b.hold_valid = true;
+    b.invert = -1;
+    for (int i = 0; i < 200 && h_driving(&b); i++) {
+        h_tick(&b);
+    }
+    CHECK(b.f02_seen > 0u);
+    b.invert = 1;
+    expect_core_invalidated(&b, 0u);
+
+    /* F02 implausible rate (too fast) */
+    H c;
+    enter(&c, ST_MOVE_UP);
+    c.hold_valid = true;
+    c.p.hall_nm_per_count = H_UM_PER_COUNT * 1000;
+    for (int i = 0; i < 200 && h_driving(&c); i++) {
+        c.plant_hall_offset += 1;
+        h_tick(&c);
+    }
+    CHECK(c.f02_seen > 0u);
+    expect_core_invalidated(&c, 0u);
+
+    /* F03 overcurrent */
+    H d;
+    enter(&d, ST_MOVE_UP);
+    d.hold_valid = true;
+    d.current_ma = 6000;
+    for (int i = 0; i < 500 && h_driving(&d); i++) {
+        h_tick(&d);
+    }
+    CHECK((d.out.faults & CTL017_FAULT_F03_OVERCURRENT) != 0u);
+    d.current_ma = 2000;
+    expect_core_invalidated(&d, CTL017_FAULT_F03_OVERCURRENT);
+
+    /* F04 travel timeout */
+    H e;
+    enter(&e, ST_MOVE_UP);
+    e.hold_valid = true;
+    e.p.travel_timeout_factor_pct = 100;
+    e.p.travel_timeout_margin_ms = 1;
+    e.core.travel_limit_ms = 500;
+    h_run(&e, 200);
+    CHECK((e.out.faults & CTL017_FAULT_F04_TIMEOUT) != 0u);
+    expect_core_invalidated(&e, CTL017_FAULT_F04_TIMEOUT);
+
+    /* F08 no standstill after a stop */
+    H f;
+    enter(&f, ST_MOVE_UP);
+    f.hold_valid = true;
+    CHECK_EQ(h_cmd(&f, CTL017_OP_STOP, 0), 0);
+    for (int i = 0; i < 600; i++) {
+        f.pos_nm += 20000;
+        h_tick(&f);
+    }
+    CHECK((f.out.faults & CTL017_FAULT_F08_STANDSTILL) != 0u);
+    expect_core_invalidated(&f, CTL017_FAULT_F08_STANDSTILL);
+
+    /* Hall edge at confirmed standstill with the bridge off */
+    H g;
+    h_init(&g);
+    homed_at(&g, 1);
+    g.hold_valid = true;
+    g.pos_nm += 300000;
+    h_run(&g, 5);
+    CHECK_EQ(g.core.hall_at_rest_events, 1);
+    expect_core_invalidated(&g, 0u);
+}
+
 /* ---- drive truth table rows (S2) ---------------------------------------- */
 
 static void test_truth_table_rows(void)
@@ -900,6 +1026,7 @@ int main(void)
     RUN(test_hall_large_counts);
     RUN(test_overrun_and_clock);
     RUN(test_standstill_timeout_f08);
+    RUN(test_core_invalidates_without_monitor);
     RUN(test_truth_table_rows);
     RUN(test_ramp_and_neutral);
     RUN(test_reversal_after_stop_waits_neutral);

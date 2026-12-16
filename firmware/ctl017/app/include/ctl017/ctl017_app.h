@@ -154,6 +154,8 @@ typedef struct {
     uint16_t lh_permit_boot;
     uint32_t lh_permit_generation, lh_permit_len_rejects, lh_permit_seq_rejects, lh_permit_timeouts;
     uint32_t lh_hall_at_rest, lh_stops_permit_loss;
+    uint16_t lh_dev_id;              /* 0x2104:11, DBGMCU DEV_ID at boot (board port) */
+    uint8_t lh_pb4_pupen;            /* 0x2104:12, FLASH_OPTR.PB4_PUPEN, 0xFF = not on this device */
 #ifdef CTL017_PERMIT_OD
     uint8_t n_sub_permit;
     ctl017_permit_od_t permit_od;    /* RPDO3 landing area */

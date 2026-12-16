@@ -206,7 +206,7 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
     a->n_sub_2102 = 10;
     a->n_sub_2300 = 9;
     a->n_sub_2103 = 8;
-    a->n_sub_2104 = 10;
+    a->n_sub_2104 = 12;
     co_od_entry_t *e;
 
     /* ---- CiA 301 communication area ---- */
@@ -443,6 +443,8 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
     add(&b, 0x2104, 8, U8, CO_A_RO, false, &a->lh_cfg_missing, "Motion config: first missing group (0 = complete)", NULL);
     add(&b, 0x2104, 9, U32, CO_A_RO, false, &a->lh_hall_at_rest, "Hall edges at standstill", NULL);
     add(&b, 0x2104, 10, U32, CO_A_RO, false, &a->lh_stops_permit_loss, "Stops on permit loss", NULL);
+    add(&b, 0x2104, 11, U16, CO_A_RO, false, &a->lh_dev_id, "MCU DEV_ID at boot (0x469 = Category 3)", NULL);
+    add(&b, 0x2104, 12, U8, CO_A_RO, false, &a->lh_pb4_pupen, "FLASH_OPTR.PB4_PUPEN (0xFF = not on this device)", NULL);
 #endif
 
     /* Diagnostics */

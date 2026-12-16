@@ -29,7 +29,8 @@ IFX007T half-bridges: IN U = PA7 (TIM3_CH2, AF2), IN V = PB6 (TIM4_CH1, AF2), IN
 
 | # | Condition | INH U | INH V | IN U | IN V | Test |
 |---|---|---|---|---|---|---|
-| 1 | reset, boot, watchdog reset, before init | low (pull-down, GPIO reset) | low | low | low | `motion_image_safe_start`, `test_reset_state` |
+| 1a | reset (power-on, pin, IWDG) until `board_bridge_safe_early()` runs | **not guaranteed low**: PB10 floating (analog, no pull) | **not guaranteed low**: PB4 NJTRST pull-up, against the UCPD1_CC2 dead-battery Rd if PA10 lets it act | PA7 floating | PB6 floating, or pulled down by the UCPD1_CC1 Rd | none (hardware, OD-7); bench item B-RST |
+| 1b | from the first statement of `main()`, before `HAL_Init` and the clock setup | low (push-pull, driven first) | low (push-pull, driven first, pull-up off) | low (after both INH) | low (after both INH) | `motion_reset_state_normal_boot`, `motion_reset_state_after_iwdg`, `test_reset_state` |
 | 2 | idle, any phase without a run, no permit | low | low | 0 | 0 | `test_truth_table_rows`, `motion_image_safe_start` |
 | 3 | moving up (dir +1) | high | high | PWM duty | 0 | `test_truth_table_rows`, `test_all_six_moves_and_noop` |
 | 4 | moving down (dir -1) | high | high | 0 | PWM duty | same |
@@ -45,6 +46,26 @@ Rules:
 - Braking is not neutral: the neutral time before a reversal runs only with INH low.
 - "Up = IN U" is an assumption. TODO(Evans): motor polarity at bring-up; the wrong-direction check (section 5) stops a reversed motor within `wrong_dir_counts`.
 - After any abnormal stop the stage stays at row 5 until STOPPING has seen standstill; a STOP during an abnormal stop does not turn it into braking.
+
+### 2.1 Reset levels of the bridge pins (RM0440 Rev 9)
+
+The MCU does not hold INH low at reset. Row 1a is what the IFX007T inputs see from reset release until the board port drives them:
+
+| Pin | Function | Reset state | RM0440 Rev 9 |
+|---|---|---|---|
+| PB4 | INH V | NJTRST, alternate function, internal pull-up. GPIOB_MODER resets to 0xFFFF FEBF, GPIOB_PUPDR to 0x0000 0100 (PB4 pull-up) | p. 355 (MODER), p. 356 (PUPDR), p. 348 (debug pins after reset), p. 2092 (NJTRST pull-up) |
+| PB4 | (also UCPD1_CC2) | dead-battery Rd 5.1 kOhm pull-down, controlled by the voltage on PA10 (UCPD1_DBCC2); active after reset until PWR_CR3.UCPD1_DBDIS is set; PWR_CR3 resets to 0x0000 8000 (DBDIS clear) | p. 2092, p. 255 (UCPD1_DBDIS), p. 254 (PWR_CR3 reset), p. 2063 to 2064 |
+| PB10 | INH U | analog mode, no pull: floating | p. 355, 356 |
+| PA7 | IN U | analog mode, no pull (port A pulls are only on PA13 to PA15): floating | p. 355, 356 |
+| PB6 | IN V | analog mode, no pull; also UCPD1_CC1 with the dead-battery Rd controlled by PA9 (UCPD1_DBCC1) | p. 355, 356, 2063; ST open pin data STM32G474R(B-C-E)Tx |
+
+FLASH_OPTR.PB4_PUPEN (bit 22: 0 = dead-battery Rd enabled and NJTRST pull-up off, 1 = the reverse) exists only on Category 4 devices (p. 162, note "Only for Category 4 devices"). The STM32G474 is Category 3 (Table 1, p. 75; DEV_ID 0x469, p. 2095). On Category 3, FLASH_OPTR bit 22 is DBANK (p. 112). So on this board the NJTRST pull-up is always on at reset and cannot be traded for the Rd by option byte. The board port reads DEV_ID and reports it at 0x2104:11. It reads bit 22 as PB4_PUPEN only when DEV_ID is 0x479 (Category 4) and reports it at 0x2104:12, otherwise 0xFF (not present). It never programs option bytes.
+
+Firmware sequence (`board_bridge_safe_early()`, first statement of `main()` in the motion image): GPIOA/GPIOB bus clocks, INH U then INH V written low and set as push-pull outputs (ODR low before MODER, pull-up removed), then IN U and IN V likewise, then the PWR bus clock and UCPD1_DBDIS. The Rd is not a dependable pull-down: it depends on PA9/PA10, which this board does not define, and p. 255 recommends disabling it in all cases. Disabling it after INH V is driven means PB4 is never left to the pull-up alone. Then come `HAL_Init`, the clocks, the GPIO init, the timers (IN pins become PWM with CCR 0) and the IWDG.
+
+Residual window (hardware, OD-7): from reset release to that first statement, the reset vector runs `SystemInit`, copies .data, zeroes .bss (about 12 KB in the motion image) and runs `__libc_init_array` on the 16 MHz HSI. During that time, and while NRST is held low and during power-up, INH V is pulled up and INH U floats. The IFX007T may enable a half-bridge with IN floating. Firmware cannot close this window. **OD-7 (Evans): choose external pull-downs on both INH lines (preferred, no firmware dependence; the external pull-down must hold INH V low against the PB4 internal pull-up, value from DS12288, not checked here) or move INH V off PB4.** Until then the motion image is not safe at reset by design.
+
+Bench item **B-RST**: scope INH U, INH V, IN U, IN V across power-on, NRST and IWDG reset (motor supply on, motor disconnected first). Record the window length and the levels.
 
 ## 3. Commands
 
@@ -232,7 +253,7 @@ Board parameters (deploy profile, compile time): `BOARD_IFX_PWM_HZ` (IFX007T PWM
 
 - One clock: the node extends the board's 32-bit `HAL_GetTick()` to 64 bits once per call (`ctl017_clock_update`). Every elapsed-time check in the core and the transport uses it. A step of more than 2^31 ms is time going backwards: the clock holds, sets `backwards` for that update and resyncs. The transport withdraws the permit, the core stops with F07 and refuses commands with 12 for that tick. Tested across the 32-bit wrap with a full homing and move (`test_clock_wrap_in_node`) and backwards (`test_clock_backwards_in_node`).
 - Loop overrun: the SysTick handler counts ticks; the loop reports an overrun if more than one tick passed since the last step. The core stops with F07.
-- IWDG: LSI 32 kHz, prescaler 4, reload 799 → 100 ms nominal, 94.1 ms at LSI 34 kHz, 108.5 ms at LSI 29.5 kHz (DS12288 Rev 6 Table 63). Started after the PWM init, refreshed once per completed loop. A reset leaves INH low (row 1). The core starts not homed after every reset. TODO(Evans): bench check of the reset path; no hardware run in this package.
+- IWDG: LSI 32 kHz, prescaler 4, reload 799 → 100 ms nominal, 94.1 ms at LSI 34 kHz, 108.5 ms at LSI 29.5 kHz (DS12288 Rev 6 Table 63). Started after the PWM init, refreshed once per completed loop. After an IWDG reset the pins go through rows 1a then 1b (section 2.1): INH is not held low by the MCU until `board_bridge_safe_early()` runs (`motion_reset_state_after_iwdg`). The core starts not homed after every reset. TODO(Evans): reset path, see OD-7 and bench item B-RST; no hardware run in this package.
 
 ## 8. Operating-duty supervisor (OD-4)
 
@@ -240,7 +261,8 @@ The DOLD column's operating duty is not known here. 0x2103:06 forces a choice: 2
 
 ## 9. Not covered
 
-- No hardware, no Renode, no cross-compile in this package (no `arm-none-eabi-gcc` on the runner). The board port is checked against the fake HAL only.
+- No hardware run and no Renode. The motion image cross-compiles with `arm-none-eabi-gcc` (monitor_fixture profile). The board port's behaviour is checked against the fake HAL only.
+- The reset window before `main()` (section 2.1, OD-7, B-RST).
 - Stopping distance, load hold (T22/D16), Hall calibration, current-sense scale, divider measurement: bench items.
 - The stop chain (D13) and the motor-power sense hardware (OD-3).
 
@@ -250,7 +272,7 @@ The DOLD column's operating duty is not known here. 0x2103:06 forces a choice: 2
 |---|---|---|
 | D3 stops 0/1/2 ±2 mm | `phase_move`, `at_stop`, config group 2 | `test_all_six_moves_and_noop` |
 | D4/D10 homing at the lower switch, stroke check ±2 mm | `cmd_home`, `phase_backoff`, `phase_home_down` | `test_home_between_switches`, `test_home_on_lower_switch`, `test_home_on_upper_switch_stroke_check`, `test_home_both_switches` |
-| D6 evidence: Hall at rest, faults, resets invalidate | `core_step` Hall tracking, `lose_position` | `test_hall_edge_at_rest`, `test_f05_homing_recovers`, `test_stall_invalidates_position`, `test_overcurrent` |
+| D6 evidence: Hall at rest, faults, resets invalidate | `core_step` Hall tracking, `lose_position` | `test_hall_edge_at_rest`, `test_f05_homing_recovers`, `test_stall_invalidates_position`, `test_overcurrent`, `test_core_invalidates_without_monitor` (the core alone, the monitor keeps `position_valid`) |
 | D9 faults latch, CLEAR_FAULT restores nothing | `core_clear` | `test_overcurrent`, `test_travel_timeout`, `test_heartbeat_missing` |
 | D11 cmd_result codes | `admit_common`, `cmd_move`, `cmd_home` | `test_move_refusals`, `test_home_needs_permit_and_power`, `test_config_incomplete_refuses` |
 | D12 link loss stops (heartbeat, keep-alive, bus-off) | `supervise_common` | `test_keepalive_missing`, `test_heartbeat_missing`, `test_heartbeat_and_keepalive_stop` |
@@ -262,3 +284,4 @@ The DOLD column's operating duty is not known here. 0x2103:06 forces a choice: 2
 | one clock, wrap, backwards | `mono_clock.h` | `test_clock`, `test_clock_wrap_in_node`, `test_clock_backwards_in_node` |
 | overrun, watchdog | board port, `board_iwdg.h` | `test_overrun_in_node`, `test_board_iwdg`, `motion_image_safe_start` |
 | truth table | `ifx007t_drive.h`, `compute_drive`, `hbridge_apply` | `test_truth_table_rows`, `test_ramp_and_neutral`, `motion_image_safe_start` |
+| reset levels, early safe state, PB4_PUPEN report | `board_bridge_safe_early`, 0x2104:11/12 | `motion_reset_state_normal_boot`, `motion_reset_state_after_iwdg`, `motion_pb4_pupen_diag`, `motion_pb4_pupen_cat4_set`, `motion_pb4_pupen_cat4_clear`; window before `main()`: OD-7, B-RST |

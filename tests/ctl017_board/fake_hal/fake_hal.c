@@ -19,18 +19,67 @@ TIM_TypeDef fake_tim5, fake_tim3, fake_tim4;
 IWDG_TypeDef fake_iwdg;
 ADC_TypeDef fake_adc1;
 uint32_t fake_reset_flags;
+PWR_TypeDef fake_pwr;
+FLASH_TypeDef fake_flash;
 
 fake_hal_t fake;
+
+/* A hardware reset (power-on, pin, IWDG): GPIO, PWR_CR3 and the bus clocks
+ * go back to their RM0440 reset values. ODR resets to 0 (p. 357). */
+void fake_gpio_hw_reset(void)
+{
+    GPIO_TypeDef *ports[4] = {GPIOA, GPIOB, GPIOC, GPIOD};
+    const char names[4] = {'A', 'B', 'C', 'D'};
+    const uint32_t moder[4] = {FAKE_MODER_RESET_A, FAKE_MODER_RESET_B, FAKE_MODER_RESET_X, FAKE_MODER_RESET_X};
+    const uint32_t pupdr[4] = {FAKE_PUPDR_RESET_A, FAKE_PUPDR_RESET_B, FAKE_PUPDR_RESET_X, FAKE_PUPDR_RESET_X};
+    for (unsigned i = 0; i < 4u; i++) {
+        memset(ports[i], 0, sizeof(*ports[i]));
+        ports[i]->name = names[i];
+        for (int k = 0; k < 16; k++) {
+            ports[i]->mode[k] = (moder[i] >> (2 * k)) & 3u;
+            ports[i]->pull[k] = (pupdr[i] >> (2 * k)) & 3u;
+        }
+    }
+    fake_pwr.CR3 = 0x00008000u; /* RM0440 p. 254: UCPD1_DBDIS clear */
+    fake.rd_enabled = true;
+}
+
+/* Electrical level seen by the IFX007T input: 1 high, 0 low, -1 floating
+ * or undefined. Output: the ODR. AF: the ODR stands in for the timer
+ * output, which the tests check through CCR. Input/analog: the pull,
+ * with the UCPD1 dead-battery Rd on PB4 (CC2) and PB6 (CC1) while it is
+ * enabled; pull-up against Rd counts as undefined. */
+int fake_pin_level(GPIO_TypeDef *port, int pin)
+{
+    uint32_t m = port->mode[pin];
+    if (m == GPIO_MODE_OUTPUT_PP || m == GPIO_MODE_AF_PP) {
+        if (m == GPIO_MODE_AF_PP && port == GPIOB && pin == 4) {
+            /* NJTRST AF at reset: input with pull-up, not an output. */
+            if (!port->configured[pin]) {
+                return (fake.rd_enabled) ? -1 : 1;
+            }
+        }
+        return (port->odr >> pin) & 1u;
+    }
+    bool rd = fake.rd_enabled && port == GPIOB && (pin == 4 || pin == 6);
+    if (port->pull[pin] == GPIO_PULLUP) {
+        return rd ? -1 : 1;
+    }
+    if (port->pull[pin] == GPIO_PULLDOWN || rd) {
+        return 0;
+    }
+    return -1;
+}
 
 void fake_hal_reset(void)
 {
     memset(&fake, 0, sizeof(fake));
-    GPIO_TypeDef *ports[4] = {GPIOA, GPIOB, GPIOC, GPIOD};
-    const char names[4] = {'A', 'B', 'C', 'D'};
-    for (unsigned i = 0; i < 4u; i++) {
-        memset(ports[i], 0, sizeof(*ports[i]));
-        ports[i]->name = names[i];
-    }
+    fake_gpio_hw_reset();
+    /* Test value, not a factory value: bit 22 set. On Category 3 that bit is
+     * DBANK (RM0440 p. 112, 139), so a board port that read it as PB4_PUPEN
+     * would report 1 and the test catches it. */
+    fake_flash.OPTR = 0xFF4FF8AAu;
+    fake.dev_id = 0x469u;           /* STM32G474: Category 3 (RM0440 p. 2095) */
     memset(&fake_fdcan1, 0, sizeof(fake_fdcan1));
     memset(&fake_tim5, 0, sizeof(fake_tim5));
     memset(&fake_tim3, 0, sizeof(fake_tim3));
@@ -95,6 +144,10 @@ void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init)
     rec("HAL_GPIO_Init");
     for (int i = 0; i < 16; i++) {
         if ((init->Pin & (1u << i)) != 0u) {
+            char b[48];
+            snprintf(b, sizeof(b), "GPIO P%c%d mode %u level %u", port->name, i, (unsigned)init->Mode,
+                     (unsigned)((port->odr >> i) & 1u));
+            rec(b);
             port->mode[i] = init->Mode;
             port->pull[i] = init->Pull;
             port->configured[i] = true;
@@ -118,6 +171,20 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState s)
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin)
 {
     return (port->idr & pin) ? GPIO_PIN_SET : GPIO_PIN_RESET;
+}
+
+/* ---- PWR, DBGMCU ---- */
+void HAL_PWREx_DisableUCPDDeadBattery(void)
+{
+    rec("HAL_PWREx_DisableUCPDDeadBattery");
+    fake_pwr.CR3 |= PWR_CR3_UCPD_DBDIS;
+    fake.rd_enabled = false;
+}
+
+uint32_t HAL_GetDEVID(void)
+{
+    rec("HAL_GetDEVID");
+    return fake.dev_id;
 }
 
 /* ---- Core ---- */

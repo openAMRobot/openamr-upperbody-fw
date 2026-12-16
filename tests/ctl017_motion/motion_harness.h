@@ -52,6 +52,12 @@ typedef struct {
     ctl017_drive_req_t prev_drive;
     bool reversal_without_neutral;
     uint32_t off_run;         /* consecutive ms with INH low */
+    /* Monitor stand-in that ignores the core's requests and keeps
+     * position_valid as it is, so a test sees what the core itself does
+     * (review of #26, core-side invalidation). Counters record each request. */
+    bool hold_valid;
+    uint32_t invalidate_seen;
+    uint32_t f02_seen;
 } H;
 
 static void h_params(ctl017_lift_params_t *p)
@@ -196,11 +202,17 @@ static void h_tick(H *h)
     h->overrun = false;
     h->clock_backwards = false;
     if (h->out.raise_f02) {
-        h->v.faults |= CTL017_FAULT_F02_HALL;
-        h->referenced = false;
+        h->f02_seen++;
+        if (!h->hold_valid) {
+            h->v.faults |= CTL017_FAULT_F02_HALL;
+            h->referenced = false;
+        }
     }
     if (h->out.invalidate_position) {
-        h->referenced = false;
+        h->invalidate_seen++;
+        if (!h->hold_valid) {
+            h->referenced = false;
+        }
     }
     if (h->out.ref_request) {
         h->ref_requests++;
