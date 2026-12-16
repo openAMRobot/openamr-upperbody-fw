@@ -31,7 +31,7 @@ extern "C" {
 #endif
 
 #define CTL017_NODE_ID 0x10u /* P-03 item 29, D-11 */
-#define CTL017_OD_MAX  176u
+#define CTL017_OD_MAX  192u
 
 #ifdef CTL017_PERMIT_OD
 /* Named parameters of the permit contract (docs/ctl017_permit_contract.md).
@@ -133,7 +133,7 @@ typedef struct {
     uint16_t tpdo_inhibit[2], tpdo_event[2];
     uint8_t n_map_rpdo[3], n_map_tpdo[2];
     uint32_t map_rpdo1[3], map_rpdo2[3], map_rpdo3[4], map_tpdo1[7], map_tpdo2[6];
-    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2102, n_sub_2103, n_sub_2300;
+    uint8_t n_sub_2000, n_sub_2001, n_sub_2010, n_sub_2011, n_sub_2100, n_sub_2101, n_sub_2102, n_sub_2103, n_sub_2104, n_sub_2300;
     ctl017_status1_t st1;
     ctl017_status2_t st2;
     uint16_t faults;                 /* 0x2002 */
@@ -149,6 +149,11 @@ typedef struct {
     uint32_t mon_seq_errors;
     uint32_t mon_xcheck_errors;
     uint32_t bus_off_events;
+    /* Lane H diagnostics, 0x2104 (CTL017_LIFT_MOTION build). */
+    uint8_t lh_permit_valid, lh_permit_reason, lh_cfg_missing;
+    uint16_t lh_permit_boot;
+    uint32_t lh_permit_generation, lh_permit_len_rejects, lh_permit_seq_rejects, lh_permit_timeouts;
+    uint32_t lh_hall_at_rest, lh_stops_permit_loss;
 #ifdef CTL017_PERMIT_OD
     uint8_t n_sub_permit;
     ctl017_permit_od_t permit_od;    /* RPDO3 landing area */

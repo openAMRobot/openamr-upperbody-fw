@@ -62,6 +62,9 @@ static void none_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     out->ref_request = false;
     out->ref_dir = 0;
     out->ref_pos_um = 0;
+    out->diag_cfg_missing = 0;
+    out->diag_hall_at_rest = 0;
+    out->diag_stops_permit_loss = 0;
 }
 
 const ctl017_motion_ops_t ctl017_motion_none = {

@@ -852,6 +852,9 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     out->ref_request = c->pending_ref;
     out->ref_dir = -1;
     out->ref_pos_um = c->ref_pos_um;
+    out->diag_cfg_missing = (uint8_t)ctl017_motion_config_check(p, rpdo1_deadline(in));
+    out->diag_hall_at_rest = c->hall_at_rest_events;
+    out->diag_stops_permit_loss = c->stops_on_permit_loss;
     c->pending_invalidate = false;
     c->pending_f02 = false;
     c->pending_ref = false;

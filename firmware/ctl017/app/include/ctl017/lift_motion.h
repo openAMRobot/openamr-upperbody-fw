@@ -100,6 +100,9 @@ typedef struct {
     bool ref_request;          /* take a reference at ref_pos_um if the edge qualifies (homing) */
     int8_t ref_dir;            /* direction the mark must have been reached in */
     int32_t ref_pos_um;
+    /* Diagnostics (lane H, 0x2104). */
+    uint8_t diag_cfg_missing;          /* first missing configuration group, 0 = complete */
+    uint32_t diag_hall_at_rest, diag_stops_permit_loss;
 } ctl017_motion_out_t;
 
 typedef struct {

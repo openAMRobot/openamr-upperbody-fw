@@ -269,6 +269,21 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
     n->app.mon_seq_errors = n->mon.seq_errors;
     n->app.mon_xcheck_errors = n->mon.xcheck_errors;
     n->app.bus_off_events = n->bus_off_events;
+#ifdef CTL017_LIFT_MOTION
+    {
+        const ctl017_permit_transport_t *t = &n->permit;
+        n->app.lh_permit_valid = t->valid ? 1u : 0u;
+        n->app.lh_permit_reason = t->reason;
+        n->app.lh_permit_boot = t->boot;
+        n->app.lh_permit_generation = t->generation;
+        n->app.lh_permit_len_rejects = t->len_rejects;
+        n->app.lh_permit_seq_rejects = t->repeats + t->backwards + t->boot_changes;
+        n->app.lh_permit_timeouts = t->timeouts;
+        n->app.lh_cfg_missing = n->mout.diag_cfg_missing;
+        n->app.lh_hall_at_rest = n->mout.diag_hall_at_rest;
+        n->app.lh_stops_permit_loss = n->mout.diag_stops_permit_loss;
+    }
+#endif
 }
 
 const ctl017_drive_req_t *ctl017_node_drive(const ctl017_node_t *n)

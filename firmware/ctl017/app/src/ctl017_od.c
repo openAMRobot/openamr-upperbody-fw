@@ -134,7 +134,7 @@ _Static_assert(CTL017_PERMIT_OD_INDEX >= 0x2000 && CTL017_PERMIT_OD_INDEX <= 0x5
                    CTL017_PERMIT_OD_INDEX != 0x2002 && CTL017_PERMIT_OD_INDEX != 0x2010 &&
                    CTL017_PERMIT_OD_INDEX != 0x2011 && CTL017_PERMIT_OD_INDEX != 0x2100 &&
                    CTL017_PERMIT_OD_INDEX != 0x2101 && CTL017_PERMIT_OD_INDEX != 0x2102 &&
-                   CTL017_PERMIT_OD_INDEX != 0x2103 &&
+                   CTL017_PERMIT_OD_INDEX != 0x2103 && CTL017_PERMIT_OD_INDEX != 0x2104 &&
                    CTL017_PERMIT_OD_INDEX != 0x2300,
                "permit index must be a free manufacturer index");
 _Static_assert(CTL017_PERMIT_COB_ID >= 0x081 && CTL017_PERMIT_COB_ID <= 0x57F &&
@@ -206,6 +206,7 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
     a->n_sub_2102 = 10;
     a->n_sub_2300 = 9;
     a->n_sub_2103 = 8;
+    a->n_sub_2104 = 10;
     co_od_entry_t *e;
 
     /* ---- CiA 301 communication area ---- */
@@ -429,6 +430,19 @@ void ctl017_od_build(ctl017_app_t *a, bool *ok_out)
             b.ok = false;
         }
     }
+    /* Lane H diagnostics (read only). Sub 2 is the permit reason byte copied
+     * from the last permit frame (D20); never interpreted here. */
+    add(&b, 0x2104, 0, U8, CO_A_CONST, false, &a->n_sub_2104, "Lift motion diagnostics: highest sub-index", NULL);
+    add(&b, 0x2104, 1, U8, CO_A_RO, false, &a->lh_permit_valid, "Permit valid (transport)", NULL);
+    add(&b, 0x2104, 2, U8, CO_A_RO, false, &a->lh_permit_reason, "Permit reason (last frame, byte 5)", NULL);
+    add(&b, 0x2104, 3, U16, CO_A_RO, false, &a->lh_permit_boot, "Permit producer boot identity", NULL);
+    add(&b, 0x2104, 4, U32, CO_A_RO, false, &a->lh_permit_generation, "Permit generation", NULL);
+    add(&b, 0x2104, 5, U32, CO_A_RO, false, &a->lh_permit_len_rejects, "Permit length rejects", NULL);
+    add(&b, 0x2104, 6, U32, CO_A_RO, false, &a->lh_permit_seq_rejects, "Permit repeat/backwards/boot changes", NULL);
+    add(&b, 0x2104, 7, U32, CO_A_RO, false, &a->lh_permit_timeouts, "Permit timeouts", NULL);
+    add(&b, 0x2104, 8, U8, CO_A_RO, false, &a->lh_cfg_missing, "Motion config: first missing group (0 = complete)", NULL);
+    add(&b, 0x2104, 9, U32, CO_A_RO, false, &a->lh_hall_at_rest, "Hall edges at standstill", NULL);
+    add(&b, 0x2104, 10, U32, CO_A_RO, false, &a->lh_stops_permit_loss, "Stops on permit loss", NULL);
 #endif
 
     /* Diagnostics */

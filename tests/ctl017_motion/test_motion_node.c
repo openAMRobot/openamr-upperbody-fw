@@ -97,6 +97,19 @@ static bool sdo_w(uint16_t idx, uint8_t sub, uint32_t v, uint8_t size)
     return r != NULL && r->data[0] == 0x60u;
 }
 
+static bool sdo_r(uint16_t idx, uint8_t sub, uint32_t *v)
+{
+    uint8_t d[8] = {0x40, (uint8_t)idx, (uint8_t)(idx >> 8), sub, 0, 0, 0, 0};
+    NTX = 0;
+    rx(ID_SDO_RX, 8, d);
+    const co_frame_t *r = last(ID_SDO_TX);
+    if (r == NULL || (r->data[0] & 0xE0u) != 0x40u) {
+        return false;
+    }
+    *v = (uint32_t)r->data[4] | ((uint32_t)r->data[5] << 8) | ((uint32_t)r->data[6] << 16) | ((uint32_t)r->data[7] << 24);
+    return true;
+}
+
 static void nmt(uint8_t cs)
 {
     uint8_t d[2] = {cs, CTL017_NODE_ID};
@@ -366,6 +379,34 @@ static void test_0x2103_rules(void)
     CHECK(!sdo_w(0x2103, 8, 61, 2));           /* on-time > window */
 }
 
+static void test_reason_and_diagnostics(void)
+{
+    setup();
+    uint32_t v = 0;
+    CHECK(sdo_r(0x2104, 8, &v));
+    CHECK_EQ(v & 0xFFu, 0); /* configuration complete */
+    PERMIT_ON = true;
+    run(120);
+    CHECK(sdo_r(0x2104, 1, &v));
+    CHECK_EQ(v & 0xFFu, 1);
+    PSEQ++;
+    uint8_t d[6] = {0, (uint8_t)PBOOT, (uint8_t)(PBOOT >> 8), (uint8_t)PSEQ, (uint8_t)(PSEQ >> 8), 0x5A};
+    PERMIT_ON = false;
+    rx(ID_PERMIT, 6, d);
+    run(2);
+    CHECK(sdo_r(0x2104, 2, &v));
+    CHECK_EQ(v & 0xFFu, 0x5A); /* reason copied, not interpreted */
+    CHECK(sdo_r(0x2104, 1, &v));
+    CHECK_EQ(v & 0xFFu, 0);
+    CHECK(sdo_r(0x2104, 3, &v));
+    CHECK_EQ(v & 0xFFFFu, PBOOT);
+    /* parameter missing: reported */
+    N.app.params.motion.ramp_ms = 0;
+    run(2);
+    CHECK(sdo_r(0x2104, 8, &v));
+    CHECK_EQ(v & 0xFFu, CTL017_CFG_DRIVE);
+}
+
 static void test_clock_wrap_in_node(void)
 {
     /* A full homing and move across the 32-bit tick wrap. */
@@ -426,6 +467,7 @@ int main(void)
     RUN(test_nmt_withdraws);
     RUN(test_heartbeat_and_keepalive_stop);
     RUN(test_0x2103_rules);
+    RUN(test_reason_and_diagnostics);
     RUN(test_clock_wrap_in_node);
     RUN(test_clock_backwards_in_node);
     RUN(test_overrun_in_node);
