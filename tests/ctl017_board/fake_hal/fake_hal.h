@@ -47,6 +47,8 @@ typedef struct {
     uint32_t adc_reads[FAKE_ADC_CHANNELS];
     fake_frame_t tx[FAKE_MAX_FRAMES];
     int ntx;
+    uint32_t dev_id;           /* DBGMCU DEV_ID returned by HAL_GetDEVID */
+    bool rd_enabled;           /* UCPD1 dead-battery Rd (PWR_CR3.UCPD1_DBDIS clear) */
     fake_frame_t rxq[FAKE_MAX_FRAMES];
     int nrx_q, rx_head;
 } fake_hal_t;
@@ -54,6 +56,8 @@ typedef struct {
 extern fake_hal_t fake;
 
 void fake_hal_reset(void);
+void fake_gpio_hw_reset(void);
+int fake_pin_level(GPIO_TypeDef *port, int pin);
 int fake_hal_find(const char *what, int from);
 int fake_hal_count(const char *what);
 void fake_hal_stop(int code);

@@ -245,7 +245,13 @@ static void startup_order_and_loop(void)
     int tim = fake_hal_find("HAL_TIM_Encoder_Init", 0);
     int tstart = fake_hal_find("HAL_TIM_Encoder_Start", 0);
     int loop = fake_hal_find("monitor_loop_reached", 0);
+#ifdef CTL017_LIFT_MOTION
+    /* Motion image: only the early bridge safe state precedes HAL_Init. */
+    CHECK(init > fake_hal_find("HAL_PWREx_DisableUCPDDeadBattery", 0));
+    CHECK(fake_hal_find("HAL_PWREx_DisableUCPDDeadBattery", 0) > 0);
+#else
     CHECK(init == 0);
+#endif
     CHECK(clk > init);
     CHECK(can > clk);
     CHECK(adc > can);
@@ -566,6 +572,178 @@ static void motion_image_safe_start(void)
     CHECK(s1 != NULL);
     CHECK(s1->data[6] == CTL017_RESULT_NOT_AVAILABLE || s1->data[6] == 0x80u);
 }
+
+/* ---- reset state of the bridge pins (review of #26, RM0440 Rev 9) -------
+ * The fake starts every GPIO at the RM0440 reset values (GPIOB PUPDR
+ * 0x0000 0100: PB4 NJTRST pull-up; PB10, PA7, PB6 analog floating) with
+ * the UCPD1 dead-battery Rd on. The board must drive INH U, INH V low as
+ * push-pull outputs before any clock setup, HAL_Init, timer or IN pin
+ * activity, then IN U, IN V low, and only then disable the Rd. */
+static int find_prefix(const char *pre, int from)
+{
+    size_t n = strlen(pre);
+    for (int i = from; i < fake.ncalls; i++) {
+        if (strncmp(fake.calls[i], pre, n) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void check_reset_levels_before_boot(void)
+{
+    /* What the IFX007T sees before the first instruction of main(). */
+    CHECK_EQ(fake_gpiob.pull[4], GPIO_PULLUP);          /* PUPDR 0x0000 0100 */
+    CHECK_EQ(fake_gpiob.mode[4], GPIO_MODE_AF_PP);      /* NJTRST */
+    CHECK_EQ(fake_pin_level(GPIOB, 4), -1);              /* pull-up vs. Rd: undefined, not low */
+    CHECK_EQ(fake_pin_level(GPIOB, 10), -1);             /* INH U floating */
+    CHECK_EQ(fake_pin_level(GPIOA, 7), -1);              /* IN U floating */
+    CHECK_EQ(fake_pin_level(GPIOB, 6), 0);               /* IN V: only the Rd pulls it down */
+    CHECK(fake.rd_enabled);
+}
+
+static void check_early_safe_order(void)
+{
+    int inh_u = fake_hal_find("GPIO PB10 mode 1 level 0", 0);
+    int inh_v = fake_hal_find("GPIO PB4 mode 1 level 0", 0);
+    int in_u = fake_hal_find("GPIO PA7 mode 1 level 0", 0);
+    int in_v = fake_hal_find("GPIO PB6 mode 1 level 0", 0);
+    int dbdis = fake_hal_find("HAL_PWREx_DisableUCPDDeadBattery", 0);
+    int init = fake_hal_find("HAL_Init", 0);
+    int vos = fake_hal_find("HAL_PWREx_ControlVoltageScaling", 0);
+    int osc = find_prefix("HAL_RCC_OscConfig", 0);
+    int tim = find_prefix("CLK_ENABLE TIM", 0);
+    int pwm = find_prefix("HAL_TIM_PWM_Init", 0);
+    CHECK(inh_u >= 0 && inh_v >= 0 && in_u >= 0 && in_v >= 0);
+    /* INH first, then IN, then the Rd release, all before HAL_Init. */
+    CHECK(inh_u < in_u && inh_u < in_v);
+    CHECK(inh_v < in_u && inh_v < in_v);
+    CHECK(in_u < dbdis && in_v < dbdis);
+    CHECK(dbdis < init);
+    CHECK(init < vos && vos < osc);
+    CHECK(tim > init && pwm > init);
+    /* Nothing but the GPIOA/GPIOB bus clocks before INH is low. */
+    int first_inh = inh_u < inh_v ? inh_u : inh_v;
+    for (int i = 0; i < first_inh; i++) {
+        CHECK(strcmp(fake.calls[i], "CLK_ENABLE GPIOA") == 0 || strcmp(fake.calls[i], "CLK_ENABLE GPIOB") == 0 ||
+              strcmp(fake.calls[i], "HAL_GPIO_Init") == 0 || strncmp(fake.calls[i], "GPIO PB10 ", 10) == 0 ||
+              strncmp(fake.calls[i], "GPIO PB4 ", 9) == 0);
+    }
+    /* No IN pin touched before both INH are outputs at low. */
+    CHECK(find_prefix("GPIO PA7", 0) > inh_v && find_prefix("GPIO PB6", 0) > inh_v);
+    CHECK(find_prefix("GPIO PA7", 0) > inh_u && find_prefix("GPIO PB6", 0) > inh_u);
+    /* Never configured as an output at a high level. */
+    CHECK(fake_hal_find("GPIO PB10 mode 1 level 1", 0) < 0);
+    CHECK(fake_hal_find("GPIO PB4 mode 1 level 1", 0) < 0);
+}
+
+static void check_final_safe_levels(void)
+{
+    CHECK_EQ(fake_gpiob.mode[10], GPIO_MODE_OUTPUT_PP);
+    CHECK_EQ(fake_gpiob.mode[4], GPIO_MODE_OUTPUT_PP);
+    CHECK_EQ(fake_gpiob.pull[4], GPIO_NOPULL);
+    CHECK_EQ(fake_pin_level(GPIOB, 10), 0);
+    CHECK_EQ(fake_pin_level(GPIOB, 4), 0);
+    CHECK_EQ(fake_gpioa.mode[7], GPIO_MODE_AF_PP);
+    CHECK_EQ(fake_gpiob.mode[6], GPIO_MODE_AF_PP);
+    CHECK_EQ(fake_tim3.CCR[1], 0);
+    CHECK_EQ(fake_tim4.CCR[0], 0);
+    CHECK(!fake.rd_enabled);
+    CHECK((fake_pwr.CR3 & PWR_CR3_UCPD_DBDIS) != 0u);
+}
+
+static void motion_reset_state_normal_boot(void)
+{
+    prepare();
+    check_reset_levels_before_boot();
+    CHECK_EQ(run_board(50), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    CHECK(fake_hal_find("Error_Handler", 0) < 0);
+    check_early_safe_order();
+    check_final_safe_levels();
+}
+
+/* IWDG reset: the board is driving (INH high, PWM at a duty) when the
+ * watchdog fires. Hardware reset puts the GPIO back to the RM0440 values;
+ * the next boot must reach the safe levels in the same order. */
+static void motion_reset_state_after_iwdg(void)
+{
+    prepare();
+    CHECK_EQ(run_board(20), FAKE_EXIT_DONE);
+    fake_gpiob.odr |= (uint16_t)(GPIO_PIN_10 | GPIO_PIN_4);
+    fake_tim3.CCR[1] = 4000u;
+    /* Watchdog fires. */
+    fake.ncalls = 0;
+    fake.loop_ticks = 0;
+    fake.tick = 0;
+    fake.iwdg_started = false;
+    fake.pwm_inits = 0;
+    fake_gpio_hw_reset();
+    memset(&fake_tim3, 0, sizeof(fake_tim3));
+    memset(&fake_tim4, 0, sizeof(fake_tim4));
+    fake_reset_flags = 1u << RCC_FLAG_IWDGRST;
+    check_reset_levels_before_boot();
+    CHECK_EQ(run_board(50), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    check_early_safe_order();
+    check_final_safe_levels();
+    CHECK(fake.iwdg_started);
+}
+
+/* 0x2104:11 DEV_ID and 0x2104:12 PB4_PUPEN. The STM32G474 is Category 3:
+ * PB4_PUPEN does not exist and bit 22 (DBANK, set in the fake) must not be
+ * reported as it. On a Category 4 DEV_ID the bit is read. */
+static uint32_t sdo_upload_reply(uint16_t idx, uint8_t sub, uint32_t after)
+{
+    for (int i = 0; i < fake.ntx; i++) {
+        const fake_frame_t *f = &fake.tx[i];
+        if (f->id == ID_SDO_TX && f->tick >= after && (f->data[0] & 0xE0u) == 0x40u &&
+            f->data[1] == (uint8_t)idx && f->data[2] == (uint8_t)(idx >> 8) && f->data[3] == sub) {
+            return (uint32_t)f->data[4] | ((uint32_t)f->data[5] << 8) | ((uint32_t)f->data[6] << 16) |
+                   ((uint32_t)f->data[7] << 24);
+        }
+    }
+    return 0xDEADBEEFu;
+}
+
+static void at_sdo_r(uint32_t at, uint16_t idx, uint8_t sub)
+{
+    uint8_t d[8] = {0x40, (uint8_t)idx, (uint8_t)(idx >> 8), sub, 0, 0, 0, 0};
+    at_frame(at, ID_SDO_RX, 8, d);
+}
+
+static void motion_pb4_pupen_diag(void)
+{
+    prepare();
+    at_sdo_r(20, 0x2104, 11);
+    at_sdo_r(30, 0x2104, 12);
+    CHECK_EQ(run_board(60), FAKE_EXIT_DONE);
+    CHECK_EQ(fake.violations, 0);
+    CHECK_EQ(sdo_upload_reply(0x2104, 11, 20) & 0xFFFFu, 0x469u);
+    CHECK_EQ(sdo_upload_reply(0x2104, 12, 30) & 0xFFu, 0xFFu);
+}
+
+/* Category 4 part (not this board): PB4_PUPEN is read, both values. */
+static void motion_pb4_pupen_cat4_set(void)
+{
+    prepare();
+    fake.dev_id = 0x479u;
+    at_sdo_r(20, 0x2104, 12);
+    CHECK_EQ(run_board(40), FAKE_EXIT_DONE);
+    CHECK_EQ(sdo_upload_reply(0x2104, 12, 20) & 0xFFu, 1u);
+    CHECK((fake_flash.OPTR & (1u << 22)) != 0u); /* only read */
+}
+
+static void motion_pb4_pupen_cat4_clear(void)
+{
+    prepare();
+    fake.dev_id = 0x479u;
+    fake_flash.OPTR &= ~(uint32_t)(1u << 22);
+    at_sdo_r(20, 0x2104, 12);
+    CHECK_EQ(run_board(40), FAKE_EXIT_DONE);
+    CHECK_EQ(sdo_upload_reply(0x2104, 12, 20) & 0xFFu, 0u);
+    CHECK_EQ(fake_flash.OPTR & (1u << 22), 0u);
+}
 #endif
 
 int main(void)
@@ -581,6 +759,11 @@ int main(void)
 #endif
 #ifdef CTL017_LIFT_MOTION
     ISOLATED(motion_image_safe_start);
+    ISOLATED(motion_reset_state_normal_boot);
+    ISOLATED(motion_reset_state_after_iwdg);
+    ISOLATED(motion_pb4_pupen_diag);
+    ISOLATED(motion_pb4_pupen_cat4_set);
+    ISOLATED(motion_pb4_pupen_cat4_clear);
 #endif
 #ifdef BOARD_PROFILE_DEPLOY
     ISOLATED(deploy_position_on_the_wire);

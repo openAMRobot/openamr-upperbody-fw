@@ -27,10 +27,19 @@ typedef struct {
     char name;
     uint16_t odr;
     uint16_t idr;
-    uint32_t mode[16];
-    uint32_t pull[16];
-    bool configured[16];
+    uint32_t mode[16];       /* GPIO_MODE_* (2-bit MODER field) */
+    uint32_t pull[16];       /* GPIO_* pull (2-bit PUPDR field) */
+    bool configured[16];     /* touched by HAL_GPIO_Init since reset */
 } GPIO_TypeDef;
+/* RM0440 Rev 9 reset values (p. 355, 356): MODER port A 0xABFF FFFF,
+ * port B 0xFFFF FEBF, others 0xFFFF FFFF; PUPDR port A 0x6400 0000, port B
+ * 0x0000 0100, others 0. fake_gpio_hw_reset() loads them into mode/pull. */
+#define FAKE_MODER_RESET_A 0xABFFFFFFu
+#define FAKE_MODER_RESET_B 0xFFFFFEBFu
+#define FAKE_MODER_RESET_X 0xFFFFFFFFu
+#define FAKE_PUPDR_RESET_A 0x64000000u
+#define FAKE_PUPDR_RESET_B 0x00000100u
+#define FAKE_PUPDR_RESET_X 0x00000000u
 extern GPIO_TypeDef fake_gpioa, fake_gpiob, fake_gpioc, fake_gpiod;
 #define GPIOA (&fake_gpioa)
 #define GPIOB (&fake_gpiob)
@@ -79,6 +88,21 @@ void HAL_Init(void);
 uint32_t HAL_GetTick(void);
 void HAL_IncTick(void);
 void HAL_NVIC_SystemReset(void);
+#define READ_BIT(reg, bit) ((reg) & (bit))
+typedef struct {
+    uint32_t CR3;
+} PWR_TypeDef;
+extern PWR_TypeDef fake_pwr;
+#define PWR (&fake_pwr)
+#define PWR_CR3_UCPD_DBDIS (1UL << 14)   /* RM0440 p. 255 */
+typedef struct {
+    uint32_t OPTR;
+} FLASH_TypeDef;
+extern FLASH_TypeDef fake_flash;
+#define FLASH (&fake_flash)
+void HAL_PWREx_DisableUCPDDeadBattery(void);
+uint32_t HAL_GetDEVID(void);
+#define __HAL_RCC_PWR_CLK_ENABLE() fake_clk_enable("PWR")
 void __WFI(void);
 void __disable_irq(void);
 
