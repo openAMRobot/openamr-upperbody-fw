@@ -764,15 +764,20 @@ static void expect_core_invalidated(H *h, uint16_t cleared_fault)
 
 static void test_core_invalidates_without_monitor(void)
 {
-    /* F02 stall */
+    /* F02 stall. With the default 100 ms rate window the rate check trips
+     * before the 200 ms stall check; a wider window makes the stall branch
+     * the one that fires (checked: stops_on_supervision and the timing). */
     H a;
     enter(&a, ST_MOVE_UP);
     a.hold_valid = true;
+    a.p.hall_window_ms = 1000;
+    a.core.win_start = a.now;
     a.stuck = true;
     for (int i = 0; i < 2000 && h_driving(&a); i++) {
         h_tick(&a);
     }
     CHECK(a.f02_seen > 0u);
+    CHECK_EQ(a.core.stops_on_supervision, 1u);
     a.stuck = false;
     expect_core_invalidated(&a, 0u);
 
