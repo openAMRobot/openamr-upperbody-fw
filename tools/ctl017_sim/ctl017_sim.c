@@ -113,7 +113,9 @@ static void apply_line(char *line)
     char a[16] = {0};
     long x = 0, y = 0;
     int n = sscanf(line, "%15s %ld %ld", a, &x, &y);
-    if (n < 2) {
+    /* "limit lo 1" and "force up 1" have a word as their first argument,
+     * so n is 1 for them; they parse their own arguments below. */
+    if (n < 1 || (n < 2 && strcmp(a, "limit") != 0 && strcmp(a, "force") != 0)) {
         return;
     }
     if (strcmp(a, "hall") == 0) {
