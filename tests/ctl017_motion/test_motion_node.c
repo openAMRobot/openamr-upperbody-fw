@@ -407,6 +407,39 @@ static void test_reason_and_diagnostics(void)
     CHECK_EQ(v & 0xFFu, CTL017_CFG_DRIVE);
 }
 
+static void test_sdo_write_never_permits(void)
+{
+    setup();
+    /* Writing the permit object over SDO is aborted (local control) and
+     * never creates a permit; heartbeats alone never do either (P12). */
+    CHECK(!sdo_w((uint16_t)CTL017_PERMIT_OD_INDEX, 1, 1, 1));
+    CHECK(!sdo_w((uint16_t)CTL017_PERMIT_OD_INDEX, 3, PSEQ + 1u, 2));
+    CHECK(!sdo_w((uint16_t)CTL017_PERMIT_OD_INDEX, 3, PSEQ + 2u, 2));
+    run(50);
+    CHECK(!N.permit.valid);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    run(500);
+    CHECK_EQ(DRIVE_MS, 0);
+}
+
+static void test_no_replay_after_regrant(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(300);
+    PERMIT_ON = false;
+    run(300);
+    CHECK(!ctl017_node_drive(&N)->enable);
+    uint32_t before = DRIVE_MS;
+    PERMIT_ON = true; /* the keep-alive keeps repeating the old command seq */
+    run(1000);
+    CHECK_EQ(DRIVE_MS, before);
+}
+
 static void test_clock_wrap_in_node(void)
 {
     /* A full homing and move across the 32-bit tick wrap. */
@@ -468,6 +501,8 @@ int main(void)
     RUN(test_heartbeat_and_keepalive_stop);
     RUN(test_0x2103_rules);
     RUN(test_reason_and_diagnostics);
+    RUN(test_sdo_write_never_permits);
+    RUN(test_no_replay_after_regrant);
     RUN(test_clock_wrap_in_node);
     RUN(test_clock_backwards_in_node);
     RUN(test_overrun_in_node);
