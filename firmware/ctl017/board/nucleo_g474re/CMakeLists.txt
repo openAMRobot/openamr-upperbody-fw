@@ -60,9 +60,27 @@ add_library(ctl017_fw STATIC
   ${FW}/app/src/lift_pdo.c
   ${FW}/app/src/lift_motion_none.c
   ${FW}/app/src/ctl017_node.c
+  ${FW}/app/src/permit_transport.c
 )
 target_include_directories(ctl017_fw PUBLIC
-  ${FW}/canopen/include ${FW}/iface/include ${FW}/monitor/include ${FW}/outputs/include ${FW}/app/include)
+  ${FW}/canopen/include ${FW}/iface/include ${FW}/monitor/include ${FW}/outputs/include ${FW}/app/include
+  ${FW}/motion/include)
+# Lane H draft motion image: -DCTL017_LIFT_MOTION=ON, needs the permit object
+# (CTL017_PERMIT_OD=ON and CTL017_PERMIT_DEFS as in the host build). Never
+# built on hardware in this work package (no arm-none-eabi-gcc on the runner).
+option(CTL017_LIFT_MOTION "Lane H draft lift motion image" OFF)
+option(CTL017_PERMIT_OD "Permit object" OFF)
+set(CTL017_PERMIT_DEFS "" CACHE STRING "Permit contract parameters")
+if(CTL017_LIFT_MOTION)
+  if(NOT CTL017_PERMIT_OD)
+    message(FATAL_ERROR "CTL017_LIFT_MOTION=ON needs CTL017_PERMIT_OD=ON")
+  endif()
+  target_sources(ctl017_fw PRIVATE ${FW}/motion/src/lift_motion_core.c)
+  target_compile_definitions(ctl017_fw PUBLIC CTL017_LIFT_MOTION)
+endif()
+if(CTL017_PERMIT_OD)
+  target_compile_definitions(ctl017_fw PUBLIC CTL017_PERMIT_OD ${CTL017_PERMIT_DEFS})
+endif()
 target_compile_options(ctl017_fw PRIVATE -Os -Wall -Wextra -Werror)
 
 add_executable(ctl017.elf board_main.c syscalls.c ${DEV}/Source/Templates/gcc/startup_stm32g474xx.s)

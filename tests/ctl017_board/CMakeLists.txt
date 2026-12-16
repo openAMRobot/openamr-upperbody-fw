@@ -10,6 +10,9 @@ function(ctl017_board_test name)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/fake_hal
                                              ${_board_dir} ${PROJECT_SOURCE_DIR}/tests/ctl017)
   target_link_libraries(${name} PRIVATE ctl017_app)
+  if(CTL017_LIFT_MOTION)
+    target_link_libraries(${name} PRIVATE ctl017_motion)
+  endif()
   target_compile_definitions(${name} PRIVATE ${ARGN})
   # board_main.c's main() becomes board_main_entry() in this build.
   set_source_files_properties(${_board_dir}/board_main.c TARGET_DIRECTORY ${name}

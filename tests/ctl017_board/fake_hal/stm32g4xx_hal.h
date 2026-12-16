@@ -214,9 +214,13 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef *h);
 typedef struct {
     uint32_t CNT;
     bool enabled;
+    uint32_t ARR, PSC, CCR[4];
+    bool pwm_on[4];
 } TIM_TypeDef;
-extern TIM_TypeDef fake_tim5;
+extern TIM_TypeDef fake_tim5, fake_tim3, fake_tim4;
 #define TIM5 (&fake_tim5)
+#define TIM3 (&fake_tim3)
+#define TIM4 (&fake_tim4)
 typedef struct {
     uint32_t Prescaler, CounterMode, Period, ClockDivision, AutoReloadPreload;
 } TIM_Base_InitTypeDef;
@@ -240,6 +244,47 @@ typedef struct {
 #define TIM_ICPSC_DIV1 0u
 #define TIM_CHANNEL_ALL 0x3Cu
 #define __HAL_TIM_GET_COUNTER(h) ((h)->Instance->CNT)
+/* PWM (lane H motion image) */
+typedef struct {
+    uint32_t OCMode, Pulse, OCPolarity, OCNPolarity, OCFastMode, OCIdleState, OCNIdleState;
+} TIM_OC_InitTypeDef;
+#define TIM_OCMODE_PWM1 0x60u
+#define TIM_OCPOLARITY_HIGH 0u
+#define TIM_OCNPOLARITY_HIGH 0u
+#define TIM_OCFAST_DISABLE 0u
+#define TIM_OCIDLESTATE_RESET 0u
+#define TIM_OCNIDLESTATE_RESET 0u
+#define TIM_CHANNEL_1 0x0u
+#define TIM_CHANNEL_2 0x4u
+#define __HAL_TIM_SET_COMPARE(h, ch, v) ((h)->Instance->CCR[(ch) / 4u] = (v))
+#define __HAL_TIM_GET_COMPARE(h, ch) ((h)->Instance->CCR[(ch) / 4u])
+HAL_StatusTypeDef HAL_TIM_PWM_Init(TIM_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_TIM_PWM_ConfigChannel(TIM_HandleTypeDef *h, TIM_OC_InitTypeDef *oc, uint32_t ch);
+HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *h, uint32_t ch);
+HAL_StatusTypeDef HAL_TIM_PWM_Stop(TIM_HandleTypeDef *h, uint32_t ch);
+void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *h);
+#define __HAL_RCC_TIM3_CLK_ENABLE() fake_clk_enable("TIM3")
+#define __HAL_RCC_TIM4_CLK_ENABLE() fake_clk_enable("TIM4")
+#define GPIO_AF2_TIM3 2u
+#define GPIO_AF2_TIM4 2u
+
+/* ---- IWDG ---- */
+typedef struct {
+    uint32_t dummy;
+} IWDG_TypeDef;
+extern IWDG_TypeDef fake_iwdg;
+#define IWDG (&fake_iwdg)
+typedef struct {
+    uint32_t Prescaler, Reload, Window;
+} IWDG_InitTypeDef;
+typedef struct {
+    IWDG_TypeDef *Instance;
+    IWDG_InitTypeDef Init;
+} IWDG_HandleTypeDef;
+#define IWDG_PRESCALER_4 0u
+#define IWDG_WINDOW_DISABLE 0x0FFFu
+HAL_StatusTypeDef HAL_IWDG_Init(IWDG_HandleTypeDef *h);
+HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_TIM_Encoder_Init(TIM_HandleTypeDef *h, TIM_Encoder_InitTypeDef *e);
 HAL_StatusTypeDef HAL_TIM_Encoder_DeInit(TIM_HandleTypeDef *h);
 HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *h, uint32_t ch);

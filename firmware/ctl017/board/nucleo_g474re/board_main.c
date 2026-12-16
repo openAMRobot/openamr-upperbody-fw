@@ -17,6 +17,9 @@
 #include "board_pins.h"
 #include "board_config.h"
 #include "ctl017/ctl017_node.h"
+#ifdef CTL017_LIFT_MOTION
+#include "ctl017/lift_motion_core.h"
+#endif
 
 _Static_assert(BOARD_CO_NODE_ID == CTL017_NODE_ID, "board node ID must be 0x10 (D-11)");
 _Static_assert(BOARD_CAN_BITRATE_KBPS == 500u, "CAN3 runs at 500 kbit/s (D-11)");
@@ -45,11 +48,23 @@ static const board_pin_t pin_estop2 = BOARD_ESTOP2_NO;
 static const board_pin_t pin_spare[3] = {BOARD_SPARE1, BOARD_SPARE2, BOARD_SPARE3};
 static const board_pin_t pin_light = BOARD_HEAD_LIGHT;
 static const board_pin_t pin_getac = BOARD_GETAC_EN;
+#ifdef CTL017_LIFT_MOTION
+/* IFX007T half-bridges (lane H draft, owner pin map): IN U PA7 TIM3_CH2,
+ * IN V PB6 TIM4_CH1, INH U PB10, INH V PB4. IN pins start as GPIO low and
+ * become timer outputs only after the timers exist with CCR 0. PB4 is
+ * NJTRST after reset (SWD unaffected); configuring it as an output ends
+ * JTAG use of the pin. */
+static const board_pin_t pin_in_a = BOARD_IFX_IN_U;
+static const board_pin_t pin_in_b = BOARD_IFX_IN_V;
+static const board_pin_t pin_inh_a = BOARD_IFX_INH_U;
+static const board_pin_t pin_inh_b = BOARD_IFX_INH_V;
+#else
 /* IFX007T half-bridges: never assigned in this no-motion image (lane H). */
 static const board_pin_t pin_in_a = BOARD_PIN_NONE;
 static const board_pin_t pin_in_b = BOARD_PIN_NONE;
 static const board_pin_t pin_inh_a = BOARD_PIN_NONE;
 static const board_pin_t pin_inh_b = BOARD_PIN_NONE;
+#endif
 static const board_pin_t pin_led = BOARD_LED;
 
 void Error_Handler(void);
@@ -553,6 +568,119 @@ static void sample_inputs(ctl017_board_inputs_t *in)
     analog_sample(in);
 }
 
+#ifdef CTL017_LIFT_MOTION
+/* ---- IFX007T PWM and watchdog (lane H draft) ------------------------------
+ * TIM3 and TIM4 on the 170 MHz timer clock, edge-aligned PWM1 at
+ * BOARD_IFX_PWM_HZ (TODO(Evans): IFX007T switching frequency). CCR is in
+ * timer ticks; duty_permille scales into it. Both channels start at 0. */
+#include "ctl017/ifx007t_drive.h"
+#include "board_iwdg.h"
+#define BOARD_TIM_CLK_HZ 170000000u
+#define BOARD_IFX_ARR    (BOARD_TIM_CLK_HZ / BOARD_IFX_PWM_HZ - 1u)
+_Static_assert(BOARD_IFX_ARR >= 999u && BOARD_IFX_ARR <= 0xFFFFu, "BOARD_IFX_PWM_HZ out of the TIM3/TIM4 range");
+
+static TIM_HandleTypeDef htim3, htim4;
+static IWDG_HandleTypeDef hiwdg;
+static bool pwm_ready;
+
+static void pin_af(const board_pin_t *p, uint32_t af)
+{
+    GPIO_InitTypeDef g;
+    memset(&g, 0, sizeof(g));
+    g.Pin = p->pin;
+    g.Mode = GPIO_MODE_AF_PP;
+    g.Pull = GPIO_PULLDOWN;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Alternate = af;
+    HAL_GPIO_Init(p->port, &g);
+}
+
+void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *h)
+{
+    if (h->Instance == TIM3) {
+        __HAL_RCC_TIM3_CLK_ENABLE();
+    } else {
+        __HAL_RCC_TIM4_CLK_ENABLE();
+    }
+}
+
+static bool pwm_timer(TIM_HandleTypeDef *h, TIM_TypeDef *inst, uint32_t ch)
+{
+    TIM_OC_InitTypeDef oc;
+    memset(h, 0, sizeof(*h));
+    h->Instance = inst;
+    h->Init.Prescaler = 0u;
+    h->Init.CounterMode = TIM_COUNTERMODE_UP;
+    h->Init.Period = BOARD_IFX_ARR;
+    h->Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+    if (HAL_TIM_PWM_Init(h) != HAL_OK) {
+        return false;
+    }
+    memset(&oc, 0, sizeof(oc));
+    oc.OCMode = TIM_OCMODE_PWM1;
+    oc.Pulse = 0u;
+    oc.OCPolarity = TIM_OCPOLARITY_HIGH;
+    oc.OCFastMode = TIM_OCFAST_DISABLE;
+    oc.OCIdleState = TIM_OCIDLESTATE_RESET;
+    return HAL_TIM_PWM_ConfigChannel(h, &oc, ch) == HAL_OK && HAL_TIM_PWM_Start(h, ch) == HAL_OK;
+}
+
+/* Called after gpio_init(): INH and IN are already GPIO low. On failure
+ * the IN pins stay GPIO low and hbridge_apply() never enables INH. */
+static void pwm_init(void)
+{
+    if (!pwm_timer(&htim3, TIM3, TIM_CHANNEL_2) || !pwm_timer(&htim4, TIM4, TIM_CHANNEL_1)) {
+        pwm_ready = false;
+        return;
+    }
+    pin_af(&pin_in_a, GPIO_AF2_TIM3);
+    pin_af(&pin_in_b, GPIO_AF2_TIM4);
+    pwm_ready = true;
+}
+
+static void iwdg_init(void)
+{
+    board_iwdg_cfg_t c;
+    if (!board_iwdg_compute(CTL017_IWDG_TIMEOUT_MS, &c)) {
+        Error_Handler();
+    }
+    hiwdg.Instance = IWDG;
+    hiwdg.Init.Prescaler = c.pr;
+    hiwdg.Init.Reload = c.reload;
+    hiwdg.Init.Window = IWDG_WINDOW_DISABLE;
+    if (HAL_IWDG_Init(&hiwdg) != HAL_OK) {
+        Error_Handler();
+    }
+}
+
+static uint32_t duty_ccr(uint16_t permille)
+{
+    return (uint32_t)(((uint64_t)permille * (BOARD_IFX_ARR + 1u)) / 1000u);
+}
+
+/* Order on every update: when turning off, INH low first, then IN; when
+ * turning on, IN set first, then INH. Never both IN at a duty. */
+static void hbridge_apply(const ctl017_drive_req_t *d)
+{
+    ctl017_ifx007t_pins_t p = ctl017_ifx007t_map(d);
+    if (!pwm_ready) {
+        p.inh_u = p.inh_v = false;
+        p.in_u_permille = p.in_v_permille = 0u;
+    }
+    if (!p.inh_u || !p.inh_v) {
+        pin_write(&pin_inh_a, false);
+        pin_write(&pin_inh_b, false);
+    }
+    if (pwm_ready) {
+        __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, duty_ccr(p.in_u_permille));
+        __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, duty_ccr(p.in_v_permille));
+    }
+    if (p.inh_u && p.inh_v) {
+        pin_write(&pin_inh_a, true);
+        pin_write(&pin_inh_b, true);
+    }
+}
+#else
 /* H-bridge: this image has no motion module and no half-bridge pins, so
  * nothing is driven (no PWM, no INH). The motion image (lane H) replaces
  * this function. The request is read only to keep the interface. */
@@ -564,6 +692,7 @@ static void hbridge_apply(const ctl017_drive_req_t *d)
     pin_write(&pin_in_a, false);
     pin_write(&pin_in_b, false);
 }
+#endif
 
 static void aux_apply(const ctl017_aux_out_t *a, uint32_t now)
 {
@@ -601,7 +730,7 @@ static volatile uint32_t tick_flag;
 void SysTick_Handler(void)
 {
     HAL_IncTick();
-    tick_flag = 1u;
+    tick_flag++; /* > 1 at the loop: a tick was missed */
 }
 
 void Error_Handler(void)
@@ -639,16 +768,39 @@ int main(void)
 #endif
     cfg.product_code = BOARD_CO_PRODUCT;
     cfg.revision = BOARD_CO_REVISION;
+#ifdef CTL017_LIFT_MOTION
+    static ctl017_motion_core_t motion_core;
+    ctl017_motion_ops_t motion_ops = ctl017_motion_core_ops(&motion_core);
+    (void)ctl017_node_init(&node, &cfg, can_send, NULL, &motion_ops, 32, HAL_GetTick());
+    ctl017_app_set_params_validator(&node.app, ctl017_motion_node_params_valid, NULL);
+#else
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, NULL, 32, HAL_GetTick());
+#endif
     node.status.reset_cause = cause;
     tim5_init(CTL017_HALL_EDGES_X4);
+#ifdef CTL017_LIFT_MOTION
+    pwm_init();
+    iwdg_init();
+    uint32_t last_step = HAL_GetTick();
+#endif
 
     for (;;) {
         while (tick_flag == 0u) {
             __WFI();
         }
+#ifdef CTL017_LIFT_MOTION
+        if (tick_flag > 1u) {
+            ctl017_node_report_overrun(&node); /* a 1 ms step was missed */
+        }
+#endif
         tick_flag = 0u;
         uint32_t now = HAL_GetTick();
+#ifdef CTL017_LIFT_MOTION
+        if ((uint32_t)(now - last_step) > 1u) {
+            ctl017_node_report_overrun(&node);
+        }
+        last_step = now;
+#endif
         bool bo = can_bus_off(now);
         can_poll(now);
         uint8_t want = ctl017_app_params(&node.app)->mon.hall_edge_mode;
@@ -663,6 +815,12 @@ int main(void)
         hbridge_apply(ctl017_node_drive(&node));
         aux_apply(ctl017_node_aux(&node), now);
         led_apply(now, hse);
+#ifdef CTL017_LIFT_MOTION
+        /* Refreshed once per completed loop: a stuck loop resets the MCU
+         * within the IWDG time, and reset leaves INH low (pull-down, GPIO
+         * reset state is analog / input). */
+        (void)HAL_IWDG_Refresh(&hiwdg);
+#endif
         if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {
             HAL_NVIC_SystemReset();
         }
