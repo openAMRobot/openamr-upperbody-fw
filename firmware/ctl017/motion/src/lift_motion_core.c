@@ -274,7 +274,7 @@ static void core_reset(void *ctx, uint32_t now_ms)
 
 /* Common admission checks of MOVE_TO_STOP and START_HOMING, in the order
  * of S3.2. Returns CTL017_RESULT_NONE when the command may go on. */
-static uint8_t admit_common(ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
+static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
 {
     if (ctl017_motion_config_check(in->params, rpdo1_deadline(in)) != CTL017_CFG_OK) {
         return CTL017_RESULT_NOT_AVAILABLE;

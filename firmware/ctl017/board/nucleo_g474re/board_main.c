@@ -595,6 +595,8 @@ static void pin_af(const board_pin_t *p, uint32_t af)
     HAL_GPIO_Init(p->port, &g);
 }
 
+/* The prototype is fixed by the ST HAL (weak callback in stm32g4xx_hal_tim.h). */
+/* cppcheck-suppress constParameterPointer */
 void HAL_TIM_PWM_MspInit(TIM_HandleTypeDef *h)
 {
     if (h->Instance == TIM3) {
