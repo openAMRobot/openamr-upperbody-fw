@@ -29,6 +29,11 @@
 #include <unistd.h>
 
 #include "ctl017/ctl017_node.h"
+#ifdef CTL017_LIFT_MOTION
+#include "ctl017/ifx007t_drive.h"
+#include "ctl017/lift_motion_core.h"
+#include "sim_plant.h"
+#endif
 
 static volatile sig_atomic_t stop_flag;
 
@@ -92,6 +97,67 @@ static ctl017_node_t node;
 static ctl017_board_inputs_t inp;
 static bool bus_off;
 
+#ifdef CTL017_LIFT_MOTION
+/* Lane H build: the lift motion core runs and a kinematic plant
+ * (sim_plant.c, from #15) closes the loop between the IFX007T pins and the
+ * board inputs. Extra stdin lines:
+ *   mpower <0|1>          motor supply present
+ *   force <lo|up> <0|1>   force an end switch input active
+ *   testparams 1          write the TEST VALUES of every lift parameter
+ * The Hall counter, end switches, IS and motor sense then come from the
+ * plant; hall/ramp/limit/noise lines are ignored. */
+static ctl017_motion_core_t motion_core;
+static sim_plant_t plant;
+
+/* Test values for every deploy-required parameter (same role as
+ * write_params() in tests/ctl017_motion/test_motion_node.c). They are
+ * written directly, not over SDO: the vcan test checks the motion over the
+ * wire, not the parameter objects. Not hardware values. */
+static void sim_test_params(ctl017_lift_params_t *p)
+{
+    p->stop_pos_um[0] = 5000;
+    p->stop_pos_um[1] = 180000;
+    p->stop_pos_um[2] = 355000;
+    p->hall_nm_per_count = plant.um_per_count * 1000;
+    p->stop_tol_um = 2000;
+    p->xcheck_tol_um = 2000;
+    p->sensor_overrun_um = 1000;
+    p->duty_move_permille = 1000;
+    p->duty_homing_permille = 500;
+    p->move_speed_um_s = plant.speed_um_s;
+    p->homing_speed_um_s = plant.speed_um_s / 2;
+    p->hall_window_ms = 100;
+    p->hall_start_grace_ms = 300;
+    p->move_rate_min_cps = 250;
+    p->move_rate_max_cps = 800;
+    p->homing_rate_min_cps = 100;
+    p->homing_rate_max_cps = 400;
+    p->stall_ms = 200;
+    p->wrong_dir_counts = 5;
+    p->travel_timeout_factor_pct = 150;
+    p->travel_timeout_margin_ms = 1000;
+    p->overcurrent_ma = 5000;
+    p->overcurrent_ms = 50;
+    p->inrush_blank_ms = 100;
+    p->sensor_debounce_ms = 10;
+    p->standstill_quiet_ms = 50;
+    p->standstill_timeout_ms = 500;
+    p->end_switches_wired = true;
+    p->stop_mode_brake = true;
+    p->mon.hall_edge_mode = CTL017_HALL_EDGES_X1;
+    p->mon.hall_direction = 1;
+    p->mon.hall_jump_max_counts = 10;
+    p->mon.isense_ma_per_v = 1000;
+    p->mon.isense_max_ma = 10000;
+    p->motion.switch_distance_um = (int32_t)(plant.travel_nm / 1000);
+    p->motion.backoff_um = 10000;
+    p->motion.ramp_ms = 100;
+    p->motion.neutral_ms = 20;
+    p->motion.ref_min_run_counts = 3;
+    p->motion.duty_supervisor = 2;
+}
+#endif
+
 /* Board input model, driven by lines on stdin (one command per line):
  *   hall <delta>          add delta to the Hall counter at once
  *   ramp <delta> <ms>     add delta spread evenly over ms (one count steps)
@@ -148,10 +214,33 @@ static void apply_line(char *line)
     } else if (strcmp(a, "noise") == 0 && x > 0) {
         noise_left = (uint32_t)x * 2u;
     }
+#ifdef CTL017_LIFT_MOTION
+    else if (strcmp(a, "mpower") == 0) {
+        plant.motor_power = x != 0;
+    } else if (strcmp(a, "testparams") == 0 && x == 1) {
+        sim_test_params(&node.app.params);
+    } else if (strcmp(a, "force") == 0) {
+        char w[8] = {0};
+        long v = 0;
+        if (sscanf(line, "%*s %7s %ld", w, &v) == 2) {
+            if (strcmp(w, "lo") == 0) {
+                plant.force_lower = v != 0;
+            } else if (strcmp(w, "up") == 0) {
+                plant.force_upper = v != 0;
+            }
+        }
+    }
+#endif
 }
 
 static void model_tick(void)
 {
+#ifdef CTL017_LIFT_MOTION
+    ctl017_ifx007t_pins_t pins = ctl017_ifx007t_map(ctl017_node_drive(&node));
+    sim_plant_step(&plant, &pins);
+    sim_plant_inputs(&plant, &inp);
+    return;
+#endif
     if (ramp_ms_left > 0u) {
         int32_t step = ramp_left / (int32_t)ramp_ms_left;
         inp.hall_counter += (uint32_t)step;
@@ -168,6 +257,9 @@ int main(int argc, char **argv)
 {
     const char *iface = "vcan0";
     double duration_s = 0;
+#ifdef CTL017_LIFT_MOTION
+    long start_um = 100000;
+#endif
     ctl017_app_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -193,6 +285,14 @@ int main(int argc, char **argv)
             cfg.product_code = (uint32_t)num(v);
         } else if (strcmp(k, "--revision") == 0) {
             cfg.revision = (uint32_t)num(v);
+#ifdef CTL017_PERMIT_OD
+        } else if (strcmp(k, "--permit-ms") == 0) {
+            cfg.permit_event_timer_ms = (uint16_t)num(v);
+#endif
+#ifdef CTL017_LIFT_MOTION
+        } else if (strcmp(k, "--plant-start-um") == 0) {
+            start_um = strtol(v, NULL, 0);
+#endif
         } else {
             fprintf(stderr, "unknown option %s\n", k);
             return 2;
@@ -208,7 +308,18 @@ int main(int argc, char **argv)
     memset(&inp, 0, sizeof(inp));
     inp.hall_supply_known = true;
     inp.hall_supply_ok = true;
-    ctl017_app_result_t r = ctl017_node_init(&node, &cfg, can_send, &fd, NULL, 32, now_ms());
+#ifdef CTL017_LIFT_MOTION
+    sim_plant_init(&plant, (int64_t)start_um * 1000);
+    sim_plant_inputs(&plant, &inp);
+    ctl017_motion_ops_t motion_ops = ctl017_motion_core_ops(&motion_core);
+    const ctl017_motion_ops_t *mops = &motion_ops;
+#else
+    const ctl017_motion_ops_t *mops = NULL;
+#endif
+    ctl017_app_result_t r = ctl017_node_init(&node, &cfg, can_send, &fd, mops, 32, now_ms());
+#ifdef CTL017_LIFT_MOTION
+    ctl017_app_set_params_validator(&node.app, ctl017_motion_node_params_valid, NULL);
+#endif
     if (r != CTL017_APP_OK) {
         fprintf(stderr, "ctl017_node_init: %s, staying silent\n",
                 r == CTL017_APP_NOT_CONFIGURED ? "not configured" : "OD error");
@@ -268,7 +379,10 @@ int main(int argc, char **argv)
             break;
         }
         if (ctl017_app_rx_view(&node.app)->link.reset_node_requested) {
-            (void)ctl017_node_init(&node, &cfg, can_send, &fd, NULL, 32, last_tick);
+            (void)ctl017_node_init(&node, &cfg, can_send, &fd, mops, 32, last_tick);
+#ifdef CTL017_LIFT_MOTION
+            ctl017_app_set_params_validator(&node.app, ctl017_motion_node_params_valid, NULL);
+#endif
         }
     }
     close(fd);
