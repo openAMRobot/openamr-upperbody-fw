@@ -25,7 +25,7 @@ Separate states (never merged): `homed` (core), `position_valid` (monitor refere
 
 ## 2. Drive truth table
 
-IFX007T half-bridges: IN U = PA7 (TIM3_CH2, AF2), IN V = PB6 (TIM4_CH1, AF2), INH U = PB10, INH V = PB4 (owner pin map; checked against ST open pin data, see the report). "Low side on" = INH high, IN low on that half-bridge.
+IFX007T half-bridges: IN U = PA7 (TIM3_CH2, AF2), IN V = PB6 (TIM4_CH1, AF2), INH U = PB10, INH V = PB4 (owner pin map; checked against ST open pin data, see the report). Review item 9: no other function may share these pads. `board_pin_map_ok()` compares every assigned pin of the motion image with every other right after the early bridge safe state and before any other GPIO setup; a shared pad halts there (Error_Handler, bridge pins low). The deploy test header had the lamp on PB10 (INH U); it is now PC6. Tests `test_board_pin_alias_inh_u/_inh_v/_in_u/_in_v` put the lamp on each bridge pad. "Low side on" = INH high, IN low on that half-bridge.
 
 | # | Condition | INH U | INH V | IN U | IN V | Test |
 |---|---|---|---|---|---|---|

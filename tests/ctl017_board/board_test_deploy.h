@@ -29,8 +29,8 @@
 #define BOARD_TEST_STOP2_PIN  GPIO_PIN_4
 #define BOARD_TEST_HALLSUP_PORT GPIOC
 #define BOARD_TEST_HALLSUP_PIN  GPIO_PIN_5
-#define BOARD_TEST_LIGHT_PORT GPIOB
-#define BOARD_TEST_LIGHT_PIN  GPIO_PIN_10
+#define BOARD_TEST_LIGHT_PORT GPIOC
+#define BOARD_TEST_LIGHT_PIN  GPIO_PIN_6
 #define BOARD_TEST_GETAC_PORT GPIOB
 #define BOARD_TEST_GETAC_PIN  GPIO_PIN_11
 #define BOARD_TEST_SUPPLY_PORT GPIOA
@@ -49,7 +49,11 @@
 #define BOARD_SPARE1           BOARD_PIN_NONE
 #define BOARD_SPARE2           BOARD_PIN_NONE
 #define BOARD_SPARE3           BOARD_PIN_NONE
-#define BOARD_HEAD_LIGHT       {GPIOB, GPIO_PIN_10}
+/* Review item 9: the lamp was on PB10, the INH U pad of the motion image
+ * (board_pins.h). PC6 is free in both images. */
+#ifndef BOARD_HEAD_LIGHT
+#define BOARD_HEAD_LIGHT       {GPIOC, GPIO_PIN_6}
+#endif
 #define BOARD_GETAC_EN         {GPIOB, GPIO_PIN_11}
 #define BOARD_GETAC_ACTIVE_HIGH 1
 #define BOARD_LIGHT_PWM_PERIOD_MS 0u

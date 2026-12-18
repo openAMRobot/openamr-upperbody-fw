@@ -16,6 +16,9 @@
  * Host evidence only. It is not a hardware test and does not model the
  * G474 beyond the call sequence and the levels the board reads and writes.
  */
+#ifdef BOARD_TEST_PIN_ALIAS
+#pragma GCC diagnostic ignored "-Wunused-function" /* only the alias case runs */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -787,6 +790,38 @@ static void motion_pb4_pupen_cat4_clear(void)
 }
 #endif
 
+#ifdef BOARD_TEST_PIN_ALIAS
+/* Review item 9: the lamp on a bridge pad (BOARD_HEAD_LIGHT set by the
+ * build of this target to an INH or IN pin). The board halts before
+ * HAL_Init and before any GPIO but the four bridge pins is configured, with
+ * those four low. */
+static void pin_alias_refused(void)
+{
+    prepare();
+    int code = run_board(50);
+    CHECK_EQ(code, FAKE_EXIT_ERROR);
+    int err = fake_hal_find("Error_Handler", 0);
+    CHECK(err >= 0);
+    CHECK(fake_hal_find("HAL_Init", 0) < 0);
+    CHECK(fake_hal_find("monitor_loop_reached", 0) < 0);
+    unsigned inits = 0;
+    for (int i = fake_hal_find("HAL_GPIO_Init", 0); i >= 0 && i < err; i = fake_hal_find("HAL_GPIO_Init", i + 1)) {
+        inits++;
+    }
+    CHECK_EQ(inits, 4u); /* INH U, INH V, IN U, IN V only */
+    const board_pin_t inh_u = BOARD_IFX_INH_U, inh_v = BOARD_IFX_INH_V, in_u = BOARD_IFX_IN_U, in_v = BOARD_IFX_IN_V;
+    CHECK_EQ(inh_u.port->odr & inh_u.pin, 0);
+    CHECK_EQ(inh_v.port->odr & inh_v.pin, 0);
+    CHECK_EQ(in_u.port->odr & in_u.pin, 0);
+    CHECK_EQ(in_v.port->odr & in_v.pin, 0);
+}
+
+int main(void)
+{
+    ISOLATED(pin_alias_refused);
+    TEST_MAIN_END();
+}
+#else
 int main(void)
 {
     ISOLATED(startup_order_and_loop);
@@ -818,3 +853,4 @@ int main(void)
 #endif
     TEST_MAIN_END();
 }
+#endif /* BOARD_TEST_PIN_ALIAS */

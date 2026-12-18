@@ -666,6 +666,59 @@ static bool pwm_timer(TIM_HandleTypeDef *h, TIM_TypeDef *inst, uint32_t ch)
 static uint16_t boot_dev_id;
 static uint8_t boot_pb4_pupen = 0xFFu;
 
+/* Review item 9: no pad may serve two functions. A lamp (or any other
+ * output or input) on an INH or IN pad would let the auxiliary output code
+ * switch the bridge. Every assigned pin of the map is compared with every
+ * other right after the early bridge safe state (INH and IN driven low)
+ * and before any other GPIO is configured; a conflict halts there
+ * (Error_Handler: bridge pins low, nothing else set up). Pure computation,
+ * no HAL call. Motion image only; the no-motion image assigns no bridge
+ * pins. */
+static bool pin_same(const board_pin_t *a, const board_pin_t *b)
+{
+    return a->port != NULL && a->port == b->port && (a->pin & b->pin) != 0u;
+}
+
+static bool board_pin_map_ok(void)
+{
+    static const board_pin_t fixed[] = {BOARD_FDCAN1_RX, BOARD_FDCAN1_TX, BOARD_HALL_A, BOARD_HALL_B,
+                                        BOARD_ISENSE, BOARD_LED
+#ifdef BOARD_SUPPLY_ADC_CHANNEL
+                                        , BOARD_SUPPLY_PIN
+#endif
+    };
+    const board_pin_t *all[32];
+    unsigned n = 0;
+    all[n++] = &pin_inh_a;
+    all[n++] = &pin_inh_b;
+    all[n++] = &pin_in_a;
+    all[n++] = &pin_in_b;
+    all[n++] = &pin_light;
+    all[n++] = &pin_getac;
+    for (unsigned k = 0; k < CTL017_NUM_STOPS; k++) {
+        all[n++] = &pin_stop[k];
+    }
+    all[n++] = &pin_lower;
+    all[n++] = &pin_upper;
+    all[n++] = &pin_motor_sense;
+    all[n++] = &pin_hall_supply;
+    all[n++] = &pin_estop2;
+    for (unsigned i = 0; i < 3u; i++) {
+        all[n++] = &pin_spare[i];
+    }
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        all[n++] = &fixed[i];
+    }
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned j = i + 1u; j < n; j++) {
+            if (pin_same(all[i], all[j])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static void board_bridge_safe_early(void)
 {
     pin_output(&pin_inh_a, false);
@@ -805,6 +858,9 @@ int main(void)
 {
 #ifdef CTL017_LIFT_MOTION
     board_bridge_safe_early(); /* before HAL_Init and the clock setup */
+    if (!board_pin_map_ok()) {
+        Error_Handler(); /* review item 9: shared pad, before any other GPIO setup */
+    }
 #endif
     HAL_Init();
     bool hse = clock_config();
