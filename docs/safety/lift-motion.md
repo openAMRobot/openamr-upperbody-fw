@@ -163,6 +163,18 @@ A command is accepted only while the transport reports a permit of the current s
 
 Permit loss, or a generation change, during any active phase: INH low at once (row 5), target discarded, `cmd_result` 0x80 as the async result. Not a fault: no bit latches. The position stays valid (unless homing was running, which never set it). `test_permit_loss_in_every_state` covers move up, move down, homing down, homing back-off and the pause between back-off and down.
 
+### 4.5 OD-5 proposal: LiftCommand v2 with producer boot identity (for Mohamed, platform-sw #159)
+
+Status: proposal only. The default stays the current 3-byte RPDO1 layout (seq, op, stop); nothing in this draft switches it. The permit contract and the ROS/CAN contract are still proposed, and platform-fw #84 does not yet show a cyclic permit on the wire.
+
+- Layout v2 (RPDO1, 6 bytes): byte 0 version = 2; byte 1 seq; byte 2 op (same codes as section 3); byte 3 stop; bytes 4..5 producer boot identity u16 LE, the same value as permit bytes 1..2.
+- Negotiation: a new setting (proposed 0x2105:01 LiftCommand version, 1 = current layout, default; 2 = v2) written in PRE-OPERATIONAL only. With 2 selected, a 3-byte frame or a frame with byte 0 != 2 is refused (result 1) and refreshes nothing. No auto-detection.
+- Session rule: a v2 command is admitted only if its boot identity equals the boot identity of the current permit session. A delayed command from an earlier producer boot is then refused (0x80) even after the new boot has granted, which closes the window described above.
+- Producer restart (both layouts): boot-up heartbeat of the producer, a boot identity change or any NMT transition withdraws the permit and discards the accepted command and every pending or repeated command, before and after a new grant. The seq space starts again; the first command after the grant must be a new frame. (Current code: boot identity change and NMT transitions withdraw; the explicit producer boot-up heartbeat trigger is not implemented in this draft.)
+- Consumer restart: the CTL-017 boot-up message and its unhomed, no-permit state tell the producer to start a new session.
+- Mapping: seq is u8 wrapping; op and stop as in section 3; results as in 0x2010:03 plus 0x80 (no permit, F-2) and 12 (stale link with a valid permit).
+- Acceptance vectors for integration: (1) v1 default unchanged, all current vcan tests; (2) v2 command with the current boot identity accepted; (3) v2 command with the previous boot identity after a new grant refused 0x80; (4) 3-byte frame with v2 selected refused 1; (5) producer boot-up heartbeat during a move: stop, INH low, 0x80 until a new grant; (6) a repeat of the last accepted command after a regrant is not executed.
+
 ## 5. States, homing and supervision
 
 ### 5.1 Wire states
