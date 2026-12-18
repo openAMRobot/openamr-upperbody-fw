@@ -284,6 +284,32 @@ static void core_reset(void *ctx, uint32_t now_ms)
     c->out_off = true;
 }
 
+/* Hall change tracking (review item 6). The fresh Hall count is compared
+ * with the last one seen, and an edge is judged against the output that was
+ * applied while it happened (the previous step's drive request). Any edge
+ * while that output was off (both INH low: idle, abnormal coast, neutral
+ * before a reversal) means the column moved without us (S5.4, #177): the
+ * position is invalid and re-homing is required. Edges under a driven or
+ * braking output are expected. Called from the step and before admitting a
+ * command, so a command never runs on a count older than its tick. */
+static void track_hall(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
+{
+    const ctl017_monitor_view_t *m = in->mon;
+    if (!c->hall_seen) {
+        c->hall_seen = true;
+        c->last_hall = m->hall_count;
+        c->last_hall_change = in->now64_ms;
+    } else if (m->hall_count != c->last_hall) {
+        c->last_hall = m->hall_count;
+        c->last_hall_change = in->now64_ms;
+        c->standstill = false;
+        if (!c->applied_enable) {
+            c->hall_at_rest_events++;
+            lose_position(c);
+        }
+    }
+}
+
 /* Common admission checks of MOVE_TO_STOP and START_HOMING, in the order
  * of S3.2. Returns CTL017_RESULT_NONE when the command may go on. */
 static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
@@ -410,8 +436,10 @@ static uint8_t core_command(void *ctx, uint8_t op, uint8_t stop_id, const ctl017
         c->last_keepalive = in->now64_ms;
         return 0u;
     case CTL017_OP_MOVE_TO_STOP:
+        track_hall(c, in);
         return (stop_id < CTL017_NUM_STOPS) ? cmd_move(c, stop_id, in) : 1u;
     case CTL017_OP_START_HOMING:
+        track_hall(c, in);
         return cmd_home(c, in);
     default:
         return 9u;
@@ -849,21 +877,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     const ctl017_lift_params_t *p = in->params;
     uint64_t now = in->now64_ms;
 
-    /* Hall change tracking. */
-    if (!c->hall_seen) {
-        c->hall_seen = true;
-        c->last_hall = m->hall_count;
-        c->last_hall_change = now;
-    } else if (m->hall_count != c->last_hall) {
-        c->last_hall = m->hall_count;
-        c->last_hall_change = now;
-        if (c->phase == CTL017_PH_IDLE && c->standstill) {
-            /* Hall edge at confirmed standstill with the outputs off: the
-             * column moved without us (S5.4). Position invalid, recovery. */
-            c->hall_at_rest_events++;
-            lose_position(c);
-        }
-    }
+    track_hall(c, in);
     if (c->phase == CTL017_PH_IDLE && !c->standstill && p->standstill_quiet_ms != 0u &&
         ctl017_expired(now, c->last_hall_change, p->standstill_quiet_ms)) {
         c->standstill = true;
@@ -903,6 +917,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
         }
     }
 
+    c->applied_enable = out->drive.enable; /* judged against the next Hall edge */
     out->state = wire_state(c, in);
     out->target_stop_id = c->target;
     out->faults = (uint16_t)(c->faults & FAULTS_OWNED);

@@ -96,6 +96,7 @@ typedef struct {
     /* output stage: neutral before reversal, ramp */
     int8_t last_dir_out;      /* last non-zero direction driven */
     bool out_off;             /* INH low on both half-bridges */
+    bool applied_enable;      /* last step's output had INH high (drive or brake) */
     uint64_t off_since;
     uint64_t run_start;
     bool driving_out;

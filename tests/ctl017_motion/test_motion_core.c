@@ -695,6 +695,80 @@ static void test_hall_edge_at_rest(void)
     CHECK(!n.out.homed);
 }
 
+/* Review item 6: Hall movement while the output is off invalidates the
+ * position, in all three off-drive intervals, and the check runs before a
+ * command is admitted. */
+static void test_off_drive_hall_edges(void)
+{
+    /* (a) idle: an edge between the last step and the command. */
+    H a;
+    h_init(&a);
+    homed_at(&a, 0);
+    CHECK(a.out.homed);
+    a.plant_hall_offset += 1;
+    h_view(&a); /* fresh count, no step yet */
+    CHECK_EQ(h_cmd(&a, CTL017_OP_MOVE_TO_STOP, 2), CTL017_RESULT_RECOVERY);
+    h_tick(&a);
+    CHECK(h_drive_off(&a));
+    CHECK(!a.out.homed);
+    CHECK(a.invalidate_seen >= 1);
+
+    /* (a') idle before the standstill quiet time is over. */
+    H b;
+    h_init(&b);
+    homed_at(&b, 0);
+    CHECK_EQ(h_cmd(&b, CTL017_OP_MOVE_TO_STOP, 1), 0);
+    h_until_idle(&b, 60000);
+    CHECK(b.out.homed);
+    uint32_t inv0 = b.invalidate_seen;
+    b.plant_hall_offset += 1;
+    h_tick(&b);
+    CHECK(!b.out.homed);
+    CHECK(b.invalidate_seen > inv0);
+
+    /* (b) abnormal coast: supply loss stops with INH low; edges while the
+     * column coasts invalidate the position. */
+    H c;
+    enter(&c, ST_MOVE_UP);
+    CHECK(c.out.homed);
+    c.v.motor_power_present = false;
+    h_tick(&c);
+    CHECK(h_drive_off(&c));
+    CHECK(c.core.abnormal);
+    uint32_t inv1 = c.invalidate_seen;
+    c.plant_hall_offset += 2;
+    h_tick(&c);
+    CHECK(!c.out.homed);
+    CHECK(c.invalidate_seen > inv1);
+    c.v.motor_power_present = true;
+    h_run(&c, 3000);
+    CHECK_EQ(h_cmd(&c, CTL017_OP_MOVE_TO_STOP, 0), CTL017_RESULT_RECOVERY);
+
+    /* (c) neutral before a reversal: active phase, both INH low. */
+    H d;
+    h_init(&d);
+    homed_at(&d, 0);
+    CHECK_EQ(h_cmd(&d, CTL017_OP_MOVE_TO_STOP, 2), 0);
+    h_run(&d, 400);
+    CHECK_EQ(h_cmd(&d, CTL017_OP_STOP, 0), 0);
+    h_until_idle(&d, 60000); /* braked stop over: neutral time starts now */
+    CHECK(d.out.homed);
+    CHECK_EQ(h_cmd(&d, CTL017_OP_MOVE_TO_STOP, 0), 0); /* reversal: down */
+    h_tick(&d);
+    CHECK(h_drive_off(&d)); /* in the neutral time */
+    CHECK(d.core.phase == CTL017_PH_MOVE);
+    uint32_t inv2 = d.invalidate_seen;
+    d.plant_hall_offset -= 1;
+    h_tick(&d);
+    CHECK(!d.out.homed);
+    CHECK(d.invalidate_seen > inv2);
+    h_run(&d, 3000);
+    CHECK(h_drive_off(&d));
+    CHECK(!d.out.homed); /* the move ends with F02 (position invalid), not homed */
+    uint8_t r = h_cmd(&d, CTL017_OP_MOVE_TO_STOP, 1);
+    CHECK(r == CTL017_RESULT_FAULT_ACTIVE || r == CTL017_RESULT_RECOVERY);
+}
+
 static void test_hall_large_counts(void)
 {
     /* The core works on the monitor's extended signed 32-bit count (the
@@ -1169,6 +1243,7 @@ int main(void)
     RUN(test_monitor_fault_during_move);
     RUN(test_f05_homing_recovers);
     RUN(test_hall_edge_at_rest);
+    RUN(test_off_drive_hall_edges);
     RUN(test_hall_large_counts);
     RUN(test_overrun_and_clock);
     RUN(test_standstill_timeout_f08);
