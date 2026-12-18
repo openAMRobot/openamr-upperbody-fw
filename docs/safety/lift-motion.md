@@ -196,7 +196,7 @@ An upper-switch activation while homing down (not started on it) is F02. During 
 |---|---|---|---|
 | clock backwards, loop overrun, link down (heartbeat 0x1016:01 node 0x01 300 ms, or bus-off) | INH low, result 12 | F07 | kept |
 | permit invalid or generation changed | INH low, result 0x80 | none | kept |
-| no RPDO1 within the RPDO1 deadline (0x1400:05, 300 ms), armed only while running | INH low, result 12 | none | kept |
+| no keep-alive of the accepted command within the RPDO1 deadline (0x1400:05, 300 ms), armed only while running | INH low, result 12 | F07 (review item 5, OD 0x2010 F07 row) | kept |
 | a monitor fault that was not latched at acceptance | INH low, result 3 | monitor's | monitor drops the reference |
 | motor power lost | INH low, result 11 | none | kept |
 | travel time over `distance / speed x factor + margin` | INH low, result 3 | F04 | invalid |
@@ -209,6 +209,8 @@ An upper-switch activation while homing down (not started on it) is F02. During 
 Losses win in STOPPING too (review item 4, `stopping_losses()`): during a commanded stop, an arrival or duty stop, or the homing pause, a permit loss or generation change (0x80), link loss (12, F07), keep-alive loss of the run's command or of a STOP accepted during it (12, F07), or motor supply loss (11) turns the stop abnormal at once: no brake, both INH low, homing continuation cancelled, latched until standstill. A new monitor fault cancels the homing continuation (3). Clock backwards and overrun latch F07 in every state. A repeated STOP cancels any continuation but never moves `phase_start`, so the F08 standstill deadline is fixed from the first stop (`test_loss_wins_in_stopping`, `test_repeated_stop_keeps_deadline`). Braking on a healthy commanded stop is required in the deploy configuration (`stop_mode_brake` true, `CTL017_CFG_DRIVE` otherwise). The brake is dynamic braking (both low sides on) while the column decelerates; it is not a static holding claim after the IFX007T is off or the internal cutoff has opened (owner question H-5).
 
 Arrival: when the remaining distance in the direction of travel is at most `stop_lead_um` (braking distance, bench value), STOPPING with braking (row 6).
+
+Keep-alive and results (review item 5). The node keeps the accepted command (seq, op, stop of the last MOVE, HOME or STOP that returned 0) apart from the last received one. Only a frame identical to the accepted command refreshes the keep-alive, and only while the run is busy; a repeat of a refused command (BUSY, no permit, ...) echoes its own result and refreshes nothing; a late repeat of the previously accepted command is ignored, never a new request. An asynchronous result (permit loss, link or keep-alive loss, supply loss, supervision fault, duty stop) is a one-shot event: it is applied once and only while the accepted run's seq is the last one received, so it never overwrites a later command's result (`test_keepalive_only_from_accepted`, `test_async_result_once`).
 
 The heartbeat consumer and the bus-off state are base-branch logic (`link_ok`). The keep-alive deadline is the existing RPDO1 event timer; the core keeps its own last-keep-alive time while running.
 

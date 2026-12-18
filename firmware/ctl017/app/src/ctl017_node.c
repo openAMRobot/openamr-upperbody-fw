@@ -100,10 +100,24 @@ static void handle_command(ctl017_node_t *n)
     n->seen_cmd_rx = c->rx_count;
     ctl017_motion_in_t in = motion_in(n);
 
+    bool is_run = n->run_valid && c->seq == n->run_seq && c->op == n->run_op && c->stop_id == n->run_stop_id;
+    bool is_prev = n->prev_run_valid && c->seq == n->prev_run_seq && c->op == n->prev_run_op &&
+                   c->stop_id == n->prev_run_stop_id;
+    if (is_run) {
+        /* Keep-alive of the accepted command: refreshes while it runs,
+         * never executes again. The wire keeps the last received seq. */
+        if (n->mout.busy) {
+            n->motion.keepalive(n->motion.ctx, &in);
+        }
+        return;
+    }
+    if (is_prev) {
+        return; /* late repeat of an earlier accepted command: ignored */
+    }
     if (n->have_cmd && c->seq == n->last_seq) {
         if (c->op == n->last_op && c->stop_id == n->last_stop_id) {
-            /* Keep-alive: refreshes, never executes again, echoes. */
-            n->motion.keepalive(n->motion.ctx, &in);
+            /* Repeat of a refused command (BUSY, no permit, ...): echoes
+             * the earlier result, never refreshes a run (review item 5). */
             return;
         }
         /* Same seq, different content: rejected, nothing else changes. */
@@ -137,6 +151,17 @@ static void handle_command(ctl017_node_t *n)
         break;
     }
     n->cmd_result = r;
+    if (r == RES_ACCEPTED && (c->op == CTL017_OP_STOP || c->op == CTL017_OP_MOVE_TO_STOP ||
+                              c->op == CTL017_OP_START_HOMING)) {
+        n->prev_run_valid = n->run_valid;
+        n->prev_run_seq = n->run_seq;
+        n->prev_run_op = n->run_op;
+        n->prev_run_stop_id = n->run_stop_id;
+        n->run_valid = true;
+        n->run_seq = c->seq;
+        n->run_op = c->op;
+        n->run_stop_id = c->stop_id;
+    }
 }
 
 /* NMT transitions withdraw the permit and its session (S4). */
@@ -265,7 +290,11 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
     if (n->mout.ref_request) {
         (void)ctl017_monitor_reference_at(&n->mon, n->mout.ref_pos_um, n->mout.ref_dir);
     }
-    if (n->mout.async_result != CTL017_RESULT_NONE && n->have_cmd) {
+    /* One-shot asynchronous result of the accepted run: applied only while
+     * the run's own sequence is the last one received, so it never
+     * overwrites the result of a later (refused) command. */
+    if (n->mout.async_result != CTL017_RESULT_NONE && n->have_cmd && n->run_valid && n->run_seq == n->last_seq &&
+        n->run_op == n->last_op && n->run_stop_id == n->last_stop_id) {
         n->cmd_result = n->mout.async_result;
     }
 

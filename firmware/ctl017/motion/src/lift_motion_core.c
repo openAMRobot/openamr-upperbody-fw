@@ -215,11 +215,21 @@ static void begin_stop(ctl017_motion_core_t *c, bool abnormal, bool arrival, uin
     c->phase_start = now;
 }
 
+/* Review item 5: an asynchronous result is an event. It is reported once
+ * (one step output) and the node applies it to the sequence of the command
+ * that started the run; it never overwrites the result of a later
+ * command. */
+static void set_async(ctl017_motion_core_t *c, uint8_t result)
+{
+    c->async_result = result;
+    c->async_pending = true;
+}
+
 static void abnormal_stop(ctl017_motion_core_t *c, uint16_t fault, uint8_t result, uint64_t now)
 {
     c->faults |= fault;
     if (result != CTL017_RESULT_NONE) {
-        c->async_result = result;
+        set_async(c, result);
     }
     begin_stop(c, true, false, now);
 }
@@ -309,6 +319,7 @@ static void accept(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
     c->last_keepalive = in->now64_ms;
     c->mon_faults0 = in->mon->faults;
     c->async_result = CTL017_RESULT_NONE;
+    c->async_pending = false;
     c->hall_seen = false;
 }
 
@@ -533,7 +544,9 @@ static bool supervise_common(ctl017_motion_core_t *c, const ctl017_motion_in_t *
         return true;
     }
     if (ctl017_expired(now, c->last_keepalive, rpdo1_deadline(in))) {
-        abnormal_stop(c, 0u, CTL017_RESULT_HEARTBEAT_STALE, now);
+        /* Review item 5: keep-alive loss latches F07 (OD: command
+         * keep-alive or core heartbeat missing during a move or homing). */
+        abnormal_stop(c, CTL017_FAULT_F07_SUPERVISION, CTL017_RESULT_HEARTBEAT_STALE, now);
         return true;
     }
     if ((uint16_t)(m->faults & ~c->mon_faults0) != 0u || (c->faults & FAULTS_OWNED) != 0u) {
@@ -653,7 +666,7 @@ static void stopping_losses(ctl017_motion_core_t *c, const ctl017_motion_in_t *i
     if (in->clock_backwards || in->loop_overrun) {
         c->faults |= CTL017_FAULT_F07_SUPERVISION;
         if (!c->abnormal) {
-            c->async_result = CTL017_RESULT_HEARTBEAT_STALE;
+            set_async(c, CTL017_RESULT_HEARTBEAT_STALE);
         }
         c->abnormal = true;
         c->after_stop = CTL017_PH_IDLE;
@@ -684,7 +697,7 @@ static void stopping_losses(ctl017_motion_core_t *c, const ctl017_motion_in_t *i
         return;
     }
     c->faults |= f;
-    c->async_result = r;
+    set_async(c, r);
     c->abnormal = true;
     c->after_stop = CTL017_PH_IDLE;
     c->homing_ref_pending = false;
@@ -715,7 +728,7 @@ static void phase_stopping(ctl017_motion_core_t *c, const ctl017_motion_in_t *in
         c->homed = m->position_valid;
         if (!c->homed) {
             c->pending_f02 = true;
-            c->async_result = CTL017_RESULT_FAULT_ACTIVE;
+            set_async(c, CTL017_RESULT_FAULT_ACTIVE);
         }
     }
     if (c->after_stop == CTL017_PH_HOME_DOWN && !c->abnormal) {
@@ -886,7 +899,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
             /* Operating-duty budget used up mid-run: commanded stop, not a
              * fault; new moves get cmd_result 13 until the window frees. */
             begin_stop(c, false, false, now);
-            c->async_result = CTL017_RESULT_NOT_AVAILABLE;
+            set_async(c, CTL017_RESULT_NOT_AVAILABLE);
         }
     }
 
@@ -896,7 +909,8 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     out->homed = c->homed;
     out->recovery_required = !c->homed;
     out->busy = c->phase != CTL017_PH_IDLE;
-    out->async_result = c->async_result;
+    out->async_result = c->async_pending ? c->async_result : CTL017_RESULT_NONE;
+    c->async_pending = false;
     out->invalidate_position = c->pending_invalidate;
     out->raise_f02 = c->pending_f02;
     out->ref_request = c->pending_ref;

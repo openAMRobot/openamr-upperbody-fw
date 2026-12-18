@@ -92,7 +92,7 @@ typedef struct {
     bool homed;
     bool recovery_required;
     bool busy;                 /* move, homing or stopping in progress */
-    uint8_t async_result;      /* CTL017_RESULT_NONE, or a result to report for the current seq */
+    uint8_t async_result;      /* one-shot: CTL017_RESULT_NONE, or a result for the accepted run's seq (this step only) */
     ctl017_drive_req_t drive;
     /* Requests to the monitor, applied by the node after step(). */
     bool invalidate_position;  /* drop the monitor reference (Hall edge at rest, stall, ...) */

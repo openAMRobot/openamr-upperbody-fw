@@ -44,6 +44,14 @@ typedef struct {
     uint8_t last_op;
     uint8_t last_stop_id;
     uint8_t cmd_result;
+    /* Review item 5: the accepted command (MOVE, HOME or STOP with result
+     * 0), kept apart from the last received one. Only frames identical to
+     * the accepted command refresh the keep-alive; the previous accepted
+     * command is kept too so a late repeat of it is never a new request. */
+    bool run_valid;
+    uint8_t run_seq, run_op, run_stop_id;
+    bool prev_run_valid;
+    uint8_t prev_run_seq, prev_run_op, prev_run_stop_id;
     uint32_t seen_cmd_rx;     /* rx_count of the last lift command handled */
     uint32_t seen_epoch;
     bool bus_off;

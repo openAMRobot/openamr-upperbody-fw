@@ -351,8 +351,18 @@ static void test_heartbeat_and_keepalive_stop(void)
         t++;
     }
     CHECK(t <= 301);
+    /* Review item 5: keep-alive loss latches F07 (OD 0x2010 F07 row);
+     * a new homing needs CLEAR_FAULT first. */
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    CHECK_EQ(result(), CTL017_RESULT_HEARTBEAT_STALE);
     KA_ON = true;
     run(1000);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_FAULT_ACTIVE);
+    cmd(CTL017_OP_CLEAR_FAULT, 0);
+    run(5);
+    CHECK_EQ(N.status.faults & CTL017_FAULT_F07_SUPERVISION, 0);
     cmd(CTL017_OP_START_HOMING, 0);
     run(300);
     CHECK(ctl017_node_drive(&N)->enable);
@@ -364,6 +374,76 @@ static void test_heartbeat_and_keepalive_stop(void)
     }
     CHECK(t <= 301);
     CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+}
+
+/* Review item 5: only the accepted command keeps a run alive. A command
+ * refused BUSY during the run, repeated with its own seq, must not refresh
+ * the keep-alive; the run stops at the accepted command's deadline with F07. */
+static void test_keepalive_only_from_accepted(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0); /* accepted, seq A */
+    run(200);
+    CHECK(ctl017_node_drive(&N)->enable);
+    uint32_t last_a = LAST_KA;
+    cmd(CTL017_OP_MOVE_TO_STOP, 1); /* seq B, refused BUSY */
+    run(1);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    /* The base controller now repeats B only (KA_OP/KA_STOP/SEQ are B). */
+    while (T < last_a + 299u) {
+        run(1);
+    }
+    CHECK(ctl017_node_drive(&N)->enable); /* +299 after the last A */
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    run(2);
+    CHECK(!ctl017_node_drive(&N)->enable); /* stopped at the A deadline */
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    /* The run's async 12 is not written over B's result. */
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    uint32_t before = DRIVE_MS;
+    run(2000);
+    CHECK_EQ(DRIVE_MS, before);
+}
+
+/* Review item 5: the asynchronous result is applied once, to the run's own
+ * sequence; a late repeat of an earlier accepted command is never a new
+ * request and never refreshes. */
+static void test_async_result_once(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(300);
+    CHECK(ctl017_node_drive(&N)->enable);
+    PERMIT_ON = false;
+    run(300);
+    CHECK(!ctl017_node_drive(&N)->enable);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    uint8_t seq_home = SEQ;
+    run(1000);
+    CHECK(!N.mout.busy);
+    /* CLEAR_FAULT is accepted (0) and stays 0: the stopped run's 0x80 was
+     * reported once and is not applied again to a later command. */
+    cmd(CTL017_OP_CLEAR_FAULT, 0);
+    run(5);
+    CHECK_EQ(result(), 0);
+    run(500);
+    CHECK_EQ(result(), 0);
+    /* A late repeat of the earlier accepted homing frame is never a new
+     * request: nothing moves, the wire result and seq do not change. */
+    PERMIT_ON = true;
+    run(200);
+    uint8_t seq_clear = SEQ;
+    uint8_t d[3] = {seq_home, CTL017_OP_START_HOMING, 0};
+    rx(ID_RPDO1, 3, d);
+    run(500);
+    CHECK_EQ(N.status.last_seq, seq_clear);
+    CHECK_EQ(result(), 0);
+    CHECK(!N.mout.busy);
+    CHECK(!ctl017_node_drive(&N)->enable);
 }
 
 static void test_0x2103_rules(void)
@@ -764,6 +844,16 @@ static void test_v84_recovery(void)
     CHECK(stopped());
     CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
     run(49);
+    /* Review item 5: a command while the stop is still settling is refused
+     * BUSY (5) and keeps that result; the stopped run's 0x80 is reported
+     * once and no longer overwrites a later command's result. */
+    CHECK(N.mout.busy);
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(1);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    run(100);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    CHECK(!N.mout.busy);
     pf(S1, 101, 1); /* old boot again */
     cmd(CTL017_OP_MOVE_TO_STOP, 2);
     run(5);
@@ -1000,6 +1090,8 @@ int main(void)
     RUN(test_delayed_command_after_restart);
     RUN(test_bus_off_and_adc_saturated_in_node);
     RUN(test_permit_expiry_before_refresh);
+    RUN(test_keepalive_only_from_accepted);
+    RUN(test_async_result_once);
     RUN(test_clock_backwards_seen_in_rx);
     TEST_MAIN_END();
 }

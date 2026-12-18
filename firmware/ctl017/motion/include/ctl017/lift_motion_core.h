@@ -99,7 +99,8 @@ typedef struct {
     uint64_t off_since;
     uint64_t run_start;
     bool driving_out;
-    uint8_t async_result;
+    uint8_t async_result;     /* last asynchronous result (diagnostic) */
+    bool async_pending;       /* async_result not yet reported (one-shot event) */
     bool pending_invalidate, pending_f02, pending_ref;
     int32_t ref_pos_um;
     /* operating-duty supervisor */
