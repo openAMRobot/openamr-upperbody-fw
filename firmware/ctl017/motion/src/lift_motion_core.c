@@ -385,10 +385,12 @@ static uint8_t cmd_home(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
 {
     const ctl017_monitor_view_t *m = in->mon;
     const ctl017_lift_params_t *p = in->params;
-    /* Position-class faults (F02, F05) do not block homing: it is their
-     * recovery (S5). Every other fault must be cleared first. */
-    uint16_t blocking = (uint16_t)(CTL017_FAULT_ALL & ~(CTL017_FAULT_F02_HALL | CTL017_FAULT_F05_HALL_SUPPLY));
-    uint8_t r = admit_common(c, in, blocking);
+    /* Review item 7: Hall faults block homing too. HOME is refused (3)
+     * while F02 or F05 is latched; with the Hall supply still bad it stays
+     * refused after CLEAR_FAULT (F05 stays latched, or result 7). Recovery
+     * is CLEAR_FAULT, then START_HOMING; clearing alone never restores the
+     * position. */
+    uint8_t r = admit_common(c, in, CTL017_FAULT_ALL);
     if (r != CTL017_RESULT_NONE) {
         return r;
     }

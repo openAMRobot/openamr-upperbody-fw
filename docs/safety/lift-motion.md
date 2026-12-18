@@ -102,7 +102,7 @@ Stops 0/1/2 = L1000/L1175/L1350, tolerance ±2 mm (D3).
 
 MOVE_TO_STOP and START_HOMING check, in this order: configuration complete (13); inputs settled, blocking faults, current reading (3); idle (5); permit (0x80); link and clock (12); duty budget (13). F-2 (Evans, 17 Dec): a command without a valid permit answers 0x80, also right after a communication reset that left the heartbeat consumer stale; 12 is kept only for a stale link or clock while the permit is valid (`test_f2_no_permit_precedes_link`, `test_delayed_command_after_restart`, vcan `test_f2_no_permit_after_reset_communication`). Then MOVE_TO_STOP: homed (6), position valid (2), already at the stop (0, no-op), motor power (11), end switch in the direction (4). START_HOMING: both switches or Hall supply (8), motor power (11).
 
-START_HOMING is not blocked by F02 or F05 (it is their recovery); every other fault must be cleared first. MOVE_TO_STOP is blocked by any fault.
+START_HOMING and MOVE_TO_STOP are blocked by any latched fault, F02 and F05 included (review item 7): the recovery from a Hall fault is CLEAR_FAULT, then START_HOMING. CLEAR_FAULT does not clear F05 while the Hall supply is still bad, and START_HOMING with a bad Hall supply answers 7. Clearing alone never restores the position (`test_hall_faults_block_homing`).
 
 ### 3.3 STOP and CLEAR_FAULT
 

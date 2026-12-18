@@ -664,12 +664,42 @@ static void test_f05_homing_recovers(void)
     CHECK(!h.v.position_valid);
     CHECK_EQ(h_cmd(&h, CTL017_OP_MOVE_TO_STOP, 0), CTL017_RESULT_RECOVERY);
     CHECK(h_home(&h));
-    /* F02/F05 latched do not block homing (their recovery). */
-    H g;
-    h_init(&g);
-    g.v.faults = CTL017_FAULT_F02_HALL;
-    h_tick(&g);
-    CHECK_EQ(h_cmd(&g, CTL017_OP_START_HOMING, 0), 0);
+}
+
+/* Review item 7: F02 or F05 latched, or the Hall supply bad, blocks
+ * homing. CLEAR_FAULT then START_HOMING is the recovery; clearing alone
+ * never restores the position. */
+static void test_hall_faults_block_homing(void)
+{
+    static const uint16_t f[2] = {CTL017_FAULT_F02_HALL, CTL017_FAULT_F05_HALL_SUPPLY};
+    for (int i = 0; i < 2; i++) {
+        H g;
+        h_init(&g);
+        homed_at(&g, 1);
+        g.v.faults = f[i];
+        g.hall_supply_bad = f[i] == CTL017_FAULT_F05_HALL_SUPPLY;
+        h_tick(&g);
+        CHECK(!g.out.homed);
+        uint32_t on0 = g.enable_ms;
+        CHECK_EQ(h_cmd(&g, CTL017_OP_START_HOMING, 0), CTL017_RESULT_FAULT_ACTIVE);
+        h_run(&g, 100);
+        CHECK(h_drive_off(&g));
+        CHECK_EQ(g.enable_ms, on0);
+        /* The fault cleared (monitor CLEAR_FAULT): position not restored. */
+        g.v.faults = 0;
+        h_tick(&g);
+        CHECK(!g.out.homed);
+        CHECK(!g.v.position_valid);
+        CHECK_EQ(h_cmd(&g, CTL017_OP_MOVE_TO_STOP, 0), CTL017_RESULT_RECOVERY);
+        if (f[i] == CTL017_FAULT_F05_HALL_SUPPLY) {
+            /* Cause still present (Hall supply bad): still refused. */
+            h_view(&g);
+            CHECK_EQ(h_cmd(&g, CTL017_OP_START_HOMING, 0), CTL017_RESULT_HOMING_PRECOND);
+            g.hall_supply_bad = false;
+            h_tick(&g);
+        }
+        CHECK(h_home(&g));
+    }
 }
 
 static void test_hall_edge_at_rest(void)
@@ -1242,6 +1272,7 @@ int main(void)
     RUN(test_adc_invalid);
     RUN(test_monitor_fault_during_move);
     RUN(test_f05_homing_recovers);
+    RUN(test_hall_faults_block_homing);
     RUN(test_hall_edge_at_rest);
     RUN(test_off_drive_hall_edges);
     RUN(test_hall_large_counts);
