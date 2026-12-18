@@ -446,6 +446,31 @@ static void test_async_result_once(void)
     CHECK(!ctl017_node_drive(&N)->enable);
 }
 
+/* Self-review of item 5: a repeat of an earlier accepted STOP (its seq and
+ * content) that arrives during a later run still stops that run. */
+static void test_stale_stop_repeat_still_stops(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0); /* accepted */
+    run(100);
+    CHECK(ctl017_node_drive(&N)->enable);
+    cmd(CTL017_OP_STOP, 0); /* accepted STOP, seq S */
+    uint8_t seq_stop = SEQ;
+    run(1000);
+    CHECK(!N.mout.busy);
+    cmd(CTL017_OP_START_HOMING, 0); /* new accepted run */
+    run(100);
+    CHECK(ctl017_node_drive(&N)->enable);
+    uint8_t d[3] = {seq_stop, CTL017_OP_STOP, 0};
+    rx(ID_RPDO1, 3, d); /* the old STOP again (seq S = previous accepted) */
+    run(2);
+    CHECK(!(ctl017_node_drive(&N)->enable && !ctl017_node_drive(&N)->brake));
+    run(1000);
+    CHECK(!ctl017_node_drive(&N)->enable);
+}
+
 static void test_0x2103_rules(void)
 {
     setup();
@@ -1092,6 +1117,7 @@ int main(void)
     RUN(test_permit_expiry_before_refresh);
     RUN(test_keepalive_only_from_accepted);
     RUN(test_async_result_once);
+    RUN(test_stale_stop_repeat_still_stops);
     RUN(test_clock_backwards_seen_in_rx);
     TEST_MAIN_END();
 }

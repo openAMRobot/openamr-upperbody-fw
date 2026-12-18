@@ -102,8 +102,10 @@ static void handle_command(ctl017_node_t *n)
     ctl017_motion_in_t in = motion_in(n);
 
     bool is_run = n->run_valid && c->seq == n->run_seq && c->op == n->run_op && c->stop_id == n->run_stop_id;
-    bool is_prev = n->prev_run_valid && c->seq == n->prev_run_seq && c->op == n->prev_run_op &&
-                   c->stop_id == n->prev_run_stop_id;
+    /* A STOP is never ignored as a stale repeat: it is always safe to act
+     * on (self-review of item 5). */
+    bool is_prev = c->op != CTL017_OP_STOP && n->prev_run_valid && c->seq == n->prev_run_seq &&
+                   c->op == n->prev_run_op && c->stop_id == n->prev_run_stop_id;
     if (is_run) {
         /* Keep-alive of the accepted command: refreshes while it runs,
          * never executes again. The wire keeps the last received seq. */
