@@ -71,7 +71,7 @@ static ctl017_motion_in_t motion_in(const ctl017_node_t *n)
     in.link_ok = ctl017_node_link_ok(n);
     in.now_ms = n->now_ms;
     in.now64_ms = n->clock.now;
-    in.clock_backwards = n->clock.backwards;
+    in.clock_backwards = n->clock.backwards || n->clock_back_latched;
     in.permit = ctl017_permit_transport_view(&n->permit);
     in.loop_overrun = n->loop_overrun;
     return in;
@@ -150,10 +150,23 @@ static void track_nmt(ctl017_node_t *n)
     }
 }
 
-void ctl017_node_rx(ctl017_node_t *n, const co_frame_t *f, uint32_t now_ms)
+/* One clock update. A backwards step is latched until the end of the next
+ * motion step (review item 3): the board calls rx and step with the same
+ * tick, and the second update alone would not see the discontinuity. The
+ * permit is expired against the new time before anything else uses it. */
+static void clock_tick(ctl017_node_t *n, uint32_t now_ms)
 {
     n->now_ms = now_ms;
     (void)ctl017_clock_update(&n->clock, now_ms);
+    if (n->clock.backwards) {
+        n->clock_back_latched = true;
+    }
+    ctl017_permit_transport_step(&n->permit, n->clock.now, n->clock_back_latched);
+}
+
+void ctl017_node_rx(ctl017_node_t *n, const co_frame_t *f, uint32_t now_ms)
+{
+    clock_tick(n, now_ms);
     ctl017_app_rx(&n->app, f, now_ms);
     track_nmt(n);
 #ifdef CTL017_PERMIT_COB_ID
@@ -224,10 +237,8 @@ void ctl017_node_report_overrun(ctl017_node_t *n)
 
 void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bus_off, uint32_t now_ms)
 {
-    n->now_ms = now_ms;
-    (void)ctl017_clock_update(&n->clock, now_ms);
+    clock_tick(n, now_ms);
     track_nmt(n);
-    ctl017_permit_transport_step(&n->permit, n->clock.now, n->clock.backwards);
     if (bus_off && !n->bus_off) {
         n->bus_off_events++;
     }
@@ -244,6 +255,7 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
     ctl017_motion_in_t min = motion_in(n);
     n->motion.step(n->motion.ctx, &min, &n->mout);
     n->loop_overrun = false;
+    n->clock_back_latched = false; /* seen by the transport and the motion step */
     if (n->mout.raise_f02) {
         ctl017_monitor_raise_f02(&n->mon);
     }

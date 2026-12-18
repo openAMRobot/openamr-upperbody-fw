@@ -33,6 +33,11 @@ void ctl017_permit_transport_nmt(ctl017_permit_transport_t *t)
 void ctl017_permit_transport_frame(ctl017_permit_transport_t *t, const uint8_t *data, uint8_t dlc,
                                    bool operational, uint64_t now_ms)
 {
+    /* Review item 3: expire the old permit before this frame can refresh
+     * it. A frame at exactly refreshed + timeout finds the permit already
+     * stale; a grant that follows is a new generation, so a run accepted
+     * under the old one stops (S3.5). */
+    ctl017_permit_transport_step(t, now_ms, false);
     if (!operational) {
         return; /* PDO rule: only OPERATIONAL frames count */
     }

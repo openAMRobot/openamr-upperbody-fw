@@ -55,6 +55,7 @@ typedef struct {
     uint8_t last_nmt_state;
     uint32_t last_nmt_epoch;
     bool loop_overrun;        /* reported by the board port for the next step */
+    bool clock_back_latched;  /* the clock went backwards since the last step (rx or step) */
     ctl017_lift_status_t status;
 } ctl017_node_t;
 

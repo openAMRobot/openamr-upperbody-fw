@@ -861,6 +861,70 @@ static void test_delayed_command_after_restart(void)
     CHECK(driving());
 }
 
+/* Review item 3: the board polls CAN (ctl017_node_rx) before the step in
+ * the same tick. A permit frame that arrives exactly timeout_ms after the
+ * last refresh must not keep the old run alive: the old permit expires
+ * first, the frame can only open a new generation, and the run accepted
+ * under the old generation stops. Boundaries 199 / 200 / 201 ms. */
+static void tick_rx_then_step(uint16_t boot, uint16_t seq)
+{
+    T++;
+    pf(boot, seq, 1); /* RX first, as board_main.c can_poll() */
+    plant();
+    ctl017_node_step(&N, &IN, BUS_OFF, T);
+}
+
+static void test_permit_expiry_before_refresh(void)
+{
+    static const uint32_t gap[3] = {199u, 200u, 201u};
+    for (int k = 0; k < 3; k++) {
+        v_running(false); /* homing under S1 */
+        tick_rx_then_step(S1, 2); /* last refresh at T */
+        CHECK(driving());
+        uint32_t gen = N.permit.generation;
+        run(gap[k] - 1u);
+        if (gap[k] == 201u) {
+            CHECK(!driving()); /* stale at +200 already, before the frame */
+            continue;
+        }
+        CHECK(driving());
+        tick_rx_then_step(S1, 3);
+        if (gap[k] == 199u) {
+            CHECK(driving()); /* fresh: same generation, run continues */
+            CHECK_EQ(N.permit.generation, gen);
+        } else {
+            CHECK(!driving()); /* +200: expired before the refresh */
+            CHECK(N.permit.generation != gen);
+            CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+            run(500);
+            CHECK(!driving()); /* the new generation never resumes the old run */
+        }
+    }
+}
+
+/* Review item 3: time going backwards seen first by an RX call in a tick
+ * must still reach the motion step of that tick (latched), even though the
+ * step's own clock update sees no discontinuity. */
+static void test_clock_backwards_seen_in_rx(void)
+{
+    v_running(false);
+    PERMIT_ON = true;
+    LAST_PERMIT = T;
+    run(20);
+    CHECK(driving());
+    T -= 5000u;
+    LAST_HB = LAST_PERMIT = LAST_KA = T;
+    uint8_t s = 0x05;
+    rx(0x700u + BASE, 1, &s); /* RX on the backwards tick */
+    plant();
+    ctl017_node_step(&N, &IN, BUS_OFF, T); /* same tick: no new discontinuity */
+    CHECK(!driving());
+    CHECK(!N.permit.valid);
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    run(1);
+    CHECK(!driving());
+}
+
 /* Brief v3 Tests: CAN bus-off and recovery, and a saturated IS reading,
  * end to end in the lane H node (the core tests use a flag in the
  * harness). Periodic permit frames (50 ms) keep the permit valid.
@@ -935,5 +999,7 @@ int main(void)
     RUN(test_v84_recovery);
     RUN(test_delayed_command_after_restart);
     RUN(test_bus_off_and_adc_saturated_in_node);
+    RUN(test_permit_expiry_before_refresh);
+    RUN(test_clock_backwards_seen_in_rx);
     TEST_MAIN_END();
 }
