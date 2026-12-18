@@ -50,7 +50,7 @@ typedef enum {
     CTL017_CFG_OK = 0,
     CTL017_CFG_HALL,          /* monitor Hall config (scale, edges, direction, jump limit, stops) */
     CTL017_CFG_GEOMETRY,      /* stops, switch distance and the 5 mm offsets */
-    CTL017_CFG_DRIVE,         /* duties, ramp, neutral, speeds */
+    CTL017_CFG_DRIVE,         /* duties, ramp, neutral, speeds, stop_mode_brake */
     CTL017_CFG_SUPERVISION,   /* Hall window, rates, stall, wrong direction, travel timeout */
     CTL017_CFG_CURRENT,       /* current sense scale, overcurrent limit and time */
     CTL017_CFG_STANDSTILL,    /* standstill quiet time and timeout, debounce */
@@ -58,6 +58,7 @@ typedef enum {
     CTL017_CFG_REF,           /* ref_min_run_counts */
     CTL017_CFG_DUTY,          /* operating-duty supervisor choice and values */
     CTL017_CFG_KEEPALIVE,     /* RPDO1 deadline (0x1400:05) */
+    CTL017_CFG_DRIVER,        /* review item 10: the board's bridge driver (PWM) failed to start */
 } ctl017_motion_cfg_t;
 
 typedef struct {
@@ -96,22 +97,36 @@ typedef struct {
     /* output stage: neutral before reversal, ramp */
     int8_t last_dir_out;      /* last non-zero direction driven */
     bool out_off;             /* INH low on both half-bridges */
+    bool applied_enable;      /* last step's output had INH high (drive or brake) */
     uint64_t off_since;
     uint64_t run_start;
     bool driving_out;
-    uint8_t async_result;
+    uint8_t async_result;     /* last asynchronous result (diagnostic) */
+    bool async_pending;       /* async_result not yet reported (one-shot event) */
     bool pending_invalidate, pending_f02, pending_ref;
     int32_t ref_pos_um;
     /* operating-duty supervisor */
     uint32_t bucket_ms[CTL017_DUTY_BUCKETS];
     uint8_t bucket_idx;
     uint64_t bucket_start;
+    bool duty_primed;         /* full-budget cooldown charged after the reset */
+    bool duty_drove;          /* the last applied output was driving */
+    uint64_t duty_last_ms;    /* time of the last on-time charge */
+    bool deploy;              /* deploy profile (kept across reset) */
     /* diagnostics */
     uint32_t hall_at_rest_events, stops_on_permit_loss, stops_on_supervision;
 } ctl017_motion_core_t;
 
 /* The ops table bound to one core instance. */
 ctl017_motion_ops_t ctl017_motion_core_ops(ctl017_motion_core_t *c);
+
+/* Deploy profile (review item 8): duty supervision on and below 100 %.
+ * Set once by the board before the first step; survives core resets. */
+void ctl017_motion_core_set_deploy(ctl017_motion_core_t *c, bool deploy);
+
+/* Configuration check with the deploy-profile rules. */
+ctl017_motion_cfg_t ctl017_motion_config_check_profile(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms,
+                                                       bool deploy);
 
 /* Deploy configuration check (docs/safety/lift-motion.md section 6). */
 ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms);

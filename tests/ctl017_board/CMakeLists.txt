@@ -22,6 +22,16 @@ endfunction()
 
 ctl017_board_test(test_board_fixture BOARD_PROFILE_MONITOR_FIXTURE)
 ctl017_board_test(test_board_deploy BOARD_PROFILE_DEPLOY BOARD_TEST_DEPLOY_HEADER)
+if(CTL017_LIFT_MOTION)
+  # Review item 9: the lamp on each bridge pad must halt before GPIO setup.
+  foreach(alias "inh_u|GPIOB,GPIO_PIN_10" "inh_v|GPIOB,GPIO_PIN_4" "in_u|GPIOA,GPIO_PIN_7" "in_v|GPIOB,GPIO_PIN_6")
+    string(REPLACE "|" ";" parts "${alias}")
+    list(GET parts 0 aname)
+    list(GET parts 1 apin)
+    ctl017_board_test(test_board_pin_alias_${aname} BOARD_PROFILE_DEPLOY BOARD_TEST_DEPLOY_HEADER
+                      BOARD_TEST_PIN_ALIAS "BOARD_HEAD_LIGHT={${apin}}")
+  endforeach()
+endif()
 
 # Negative configuration checks (U21-1, U21-5, U21-6): each must stop the
 # preprocessor with the named #error. tools/check_board_config.sh runs the

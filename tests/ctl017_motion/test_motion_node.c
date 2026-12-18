@@ -351,8 +351,18 @@ static void test_heartbeat_and_keepalive_stop(void)
         t++;
     }
     CHECK(t <= 301);
+    /* Review item 5: keep-alive loss latches F07 (OD 0x2010 F07 row);
+     * a new homing needs CLEAR_FAULT first. */
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    CHECK_EQ(result(), CTL017_RESULT_HEARTBEAT_STALE);
     KA_ON = true;
     run(1000);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(5);
+    CHECK_EQ(result(), CTL017_RESULT_FAULT_ACTIVE);
+    cmd(CTL017_OP_CLEAR_FAULT, 0);
+    run(5);
+    CHECK_EQ(N.status.faults & CTL017_FAULT_F07_SUPERVISION, 0);
     cmd(CTL017_OP_START_HOMING, 0);
     run(300);
     CHECK(ctl017_node_drive(&N)->enable);
@@ -364,6 +374,101 @@ static void test_heartbeat_and_keepalive_stop(void)
     }
     CHECK(t <= 301);
     CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+}
+
+/* Review item 5: only the accepted command keeps a run alive. A command
+ * refused BUSY during the run, repeated with its own seq, must not refresh
+ * the keep-alive; the run stops at the accepted command's deadline with F07. */
+static void test_keepalive_only_from_accepted(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0); /* accepted, seq A */
+    run(200);
+    CHECK(ctl017_node_drive(&N)->enable);
+    uint32_t last_a = LAST_KA;
+    cmd(CTL017_OP_MOVE_TO_STOP, 1); /* seq B, refused BUSY */
+    run(1);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    /* The base controller now repeats B only (KA_OP/KA_STOP/SEQ are B). */
+    while (T < last_a + 299u) {
+        run(1);
+    }
+    CHECK(ctl017_node_drive(&N)->enable); /* +299 after the last A */
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    run(2);
+    CHECK(!ctl017_node_drive(&N)->enable); /* stopped at the A deadline */
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    /* The run's async 12 is not written over B's result. */
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    uint32_t before = DRIVE_MS;
+    run(2000);
+    CHECK_EQ(DRIVE_MS, before);
+}
+
+/* Review item 5: the asynchronous result is applied once, to the run's own
+ * sequence; a late repeat of an earlier accepted command is never a new
+ * request and never refreshes. */
+static void test_async_result_once(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0);
+    run(300);
+    CHECK(ctl017_node_drive(&N)->enable);
+    PERMIT_ON = false;
+    run(300);
+    CHECK(!ctl017_node_drive(&N)->enable);
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+    uint8_t seq_home = SEQ;
+    run(1000);
+    CHECK(!N.mout.busy);
+    /* CLEAR_FAULT is accepted (0) and stays 0: the stopped run's 0x80 was
+     * reported once and is not applied again to a later command. */
+    cmd(CTL017_OP_CLEAR_FAULT, 0);
+    run(5);
+    CHECK_EQ(result(), 0);
+    run(500);
+    CHECK_EQ(result(), 0);
+    /* A late repeat of the earlier accepted homing frame is never a new
+     * request: nothing moves, the wire result and seq do not change. */
+    PERMIT_ON = true;
+    run(200);
+    uint8_t seq_clear = SEQ;
+    uint8_t d[3] = {seq_home, CTL017_OP_START_HOMING, 0};
+    rx(ID_RPDO1, 3, d);
+    run(500);
+    CHECK_EQ(N.status.last_seq, seq_clear);
+    CHECK_EQ(result(), 0);
+    CHECK(!N.mout.busy);
+    CHECK(!ctl017_node_drive(&N)->enable);
+}
+
+/* Self-review of item 5: a repeat of an earlier accepted STOP (its seq and
+ * content) that arrives during a later run still stops that run. */
+static void test_stale_stop_repeat_still_stops(void)
+{
+    setup();
+    PERMIT_ON = true;
+    run(120);
+    cmd(CTL017_OP_START_HOMING, 0); /* accepted */
+    run(100);
+    CHECK(ctl017_node_drive(&N)->enable);
+    cmd(CTL017_OP_STOP, 0); /* accepted STOP, seq S */
+    uint8_t seq_stop = SEQ;
+    run(1000);
+    CHECK(!N.mout.busy);
+    cmd(CTL017_OP_START_HOMING, 0); /* new accepted run */
+    run(100);
+    CHECK(ctl017_node_drive(&N)->enable);
+    uint8_t d[3] = {seq_stop, CTL017_OP_STOP, 0};
+    rx(ID_RPDO1, 3, d); /* the old STOP again (seq S = previous accepted) */
+    run(2);
+    CHECK(!(ctl017_node_drive(&N)->enable && !ctl017_node_drive(&N)->brake));
+    run(1000);
+    CHECK(!ctl017_node_drive(&N)->enable);
 }
 
 static void test_0x2103_rules(void)
@@ -764,6 +869,16 @@ static void test_v84_recovery(void)
     CHECK(stopped());
     CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
     run(49);
+    /* Review item 5: a command while the stop is still settling is refused
+     * BUSY (5) and keeps that result; the stopped run's 0x80 is reported
+     * once and no longer overwrites a later command's result. */
+    CHECK(N.mout.busy);
+    cmd(CTL017_OP_MOVE_TO_STOP, 2);
+    run(1);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    run(100);
+    CHECK_EQ(result(), CTL017_RESULT_BUSY);
+    CHECK(!N.mout.busy);
     pf(S1, 101, 1); /* old boot again */
     cmd(CTL017_OP_MOVE_TO_STOP, 2);
     run(5);
@@ -824,10 +939,10 @@ static void test_delayed_command_after_restart(void)
     run(1);
     cmd(CTL017_OP_MOVE_TO_STOP, 2); /* delayed frame */
     run(5);
-    /* FINDING F-2: refused, but with 12 HEARTBEAT_STALE, not the 0x80 that
-     * spec 4.4 states: reset communication also resets the heartbeat
-     * consumer and that check comes first in admit_common(). */
-    CHECK_EQ(result(), CTL017_RESULT_HEARTBEAT_STALE);
+    /* F-2 (Evans, 17 Dec): no valid permit answers 0x80 even though reset
+     * communication also left the heartbeat consumer stale. */
+    CHECK(!ctl017_node_link_ok(&N));
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
     CHECK(!driving());
     pf(S1, 2, 1); /* first frame after the transition: baseline only */
     rx_last_cmd_again();
@@ -859,6 +974,70 @@ static void test_delayed_command_after_restart(void)
     run(5);
     CHECK_EQ(result(), 0);
     CHECK(driving());
+}
+
+/* Review item 3: the board polls CAN (ctl017_node_rx) before the step in
+ * the same tick. A permit frame that arrives exactly timeout_ms after the
+ * last refresh must not keep the old run alive: the old permit expires
+ * first, the frame can only open a new generation, and the run accepted
+ * under the old generation stops. Boundaries 199 / 200 / 201 ms. */
+static void tick_rx_then_step(uint16_t boot, uint16_t seq)
+{
+    T++;
+    pf(boot, seq, 1); /* RX first, as board_main.c can_poll() */
+    plant();
+    ctl017_node_step(&N, &IN, BUS_OFF, T);
+}
+
+static void test_permit_expiry_before_refresh(void)
+{
+    static const uint32_t gap[3] = {199u, 200u, 201u};
+    for (int k = 0; k < 3; k++) {
+        v_running(false); /* homing under S1 */
+        tick_rx_then_step(S1, 2); /* last refresh at T */
+        CHECK(driving());
+        uint32_t gen = N.permit.generation;
+        run(gap[k] - 1u);
+        if (gap[k] == 201u) {
+            CHECK(!driving()); /* stale at +200 already, before the frame */
+            continue;
+        }
+        CHECK(driving());
+        tick_rx_then_step(S1, 3);
+        if (gap[k] == 199u) {
+            CHECK(driving()); /* fresh: same generation, run continues */
+            CHECK_EQ(N.permit.generation, gen);
+        } else {
+            CHECK(!driving()); /* +200: expired before the refresh */
+            CHECK(N.permit.generation != gen);
+            CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
+            run(500);
+            CHECK(!driving()); /* the new generation never resumes the old run */
+        }
+    }
+}
+
+/* Review item 3: time going backwards seen first by an RX call in a tick
+ * must still reach the motion step of that tick (latched), even though the
+ * step's own clock update sees no discontinuity. */
+static void test_clock_backwards_seen_in_rx(void)
+{
+    v_running(false);
+    PERMIT_ON = true;
+    LAST_PERMIT = T;
+    run(20);
+    CHECK(driving());
+    T -= 5000u;
+    LAST_HB = LAST_PERMIT = LAST_KA = T;
+    uint8_t s = 0x05;
+    rx(0x700u + BASE, 1, &s); /* RX on the backwards tick */
+    plant();
+    ctl017_node_step(&N, &IN, BUS_OFF, T); /* same tick: no new discontinuity */
+    CHECK(!driving());
+    CHECK(!N.permit.valid);
+    CHECK((N.status.faults & CTL017_FAULT_F07_SUPERVISION) != 0u);
+    run(1);
+    CHECK(!driving());
 }
 
 /* Brief v3 Tests: CAN bus-off and recovery, and a saturated IS reading,
@@ -935,5 +1114,10 @@ int main(void)
     RUN(test_v84_recovery);
     RUN(test_delayed_command_after_restart);
     RUN(test_bus_off_and_adc_saturated_in_node);
+    RUN(test_permit_expiry_before_refresh);
+    RUN(test_keepalive_only_from_accepted);
+    RUN(test_async_result_once);
+    RUN(test_stale_stop_repeat_still_stops);
+    RUN(test_clock_backwards_seen_in_rx);
     TEST_MAIN_END();
 }

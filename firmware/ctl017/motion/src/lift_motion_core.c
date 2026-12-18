@@ -33,6 +33,12 @@ static bool rate_pair_ok(uint16_t lo, uint16_t hi)
 
 ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms)
 {
+    return ctl017_motion_config_check_profile(p, rpdo1_deadline_ms, false);
+}
+
+ctl017_motion_cfg_t ctl017_motion_config_check_profile(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms,
+                                                       bool deploy)
+{
     const ctl017_motion_params_t *m = &p->motion;
     if (!ctl017_monitor_hall_config_complete(p)) {
         return CTL017_CFG_HALL;
@@ -46,7 +52,9 @@ ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, ui
     }
     if (p->duty_move_permille == 0u || p->duty_move_permille > 1000u || p->duty_homing_permille == 0u ||
         p->duty_homing_permille > 1000u || m->ramp_ms == 0u || m->neutral_ms == 0u || p->move_speed_um_s <= 0 ||
-        p->homing_speed_um_s <= 0) {
+        p->homing_speed_um_s <= 0 || !p->stop_mode_brake) {
+        /* Review item 4: braking on a healthy commanded stop is required
+         * (a coasting stop is not a deploy configuration). */
         return CTL017_CFG_DRIVE;
     }
     if (p->hall_window_ms == 0u || p->hall_start_grace_ms == 0u ||
@@ -73,7 +81,11 @@ ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, ui
         if (m->duty_window_s == 0u || m->duty_on_max_s == 0u || m->duty_on_max_s > m->duty_window_s) {
             return CTL017_CFG_DUTY;
         }
-    } else if (m->duty_supervisor != 2u) {
+        if (deploy && m->duty_on_max_s >= m->duty_window_s) {
+            return CTL017_CFG_DUTY; /* review item 8: 100 % is no supervision */
+        }
+    } else if (m->duty_supervisor != 2u || deploy) {
+        /* Review item 8: the deploy profile cannot turn supervision off. */
         return CTL017_CFG_DUTY;
     }
     if (rpdo1_deadline_ms == 0u) {
@@ -121,6 +133,18 @@ static uint32_t bucket_len_ms(const ctl017_lift_params_t *p)
 static void duty_advance(ctl017_motion_core_t *c, const ctl017_lift_params_t *p, uint64_t now)
 {
     uint32_t len = bucket_len_ms(p);
+    if (!c->duty_primed) {
+        /* Review item 8: the on-time history is lost at every reset (boot,
+         * node reset, watchdog). Assume the whole budget was used just
+         * before it: a full window of cooldown before the first motion. */
+        c->duty_primed = true;
+        memset(c->bucket_ms, 0, sizeof(c->bucket_ms));
+        c->bucket_start = now;
+        c->bucket_idx = 0u;
+        c->bucket_ms[0] = (uint32_t)p->motion.duty_on_max_s * 1000u;
+        c->duty_last_ms = now;
+        return;
+    }
     unsigned guard = 0;
     while (now >= c->bucket_start + len && guard < CTL017_DUTY_BUCKETS) {
         c->bucket_start += len;
@@ -135,19 +159,33 @@ static void duty_advance(ctl017_motion_core_t *c, const ctl017_lift_params_t *p,
     }
 }
 
+/* Review item 8: charge the on-time conservatively. The output applied in
+ * the previous step stayed on until now, however late this step is; the
+ * whole elapsed time goes into the current bucket (the newest, so it ages
+ * out last). Called before the new output is computed. */
+static void duty_charge(ctl017_motion_core_t *c, uint64_t now)
+{
+    if (c->duty_drove && now > c->duty_last_ms) {
+        uint64_t el = now - c->duty_last_ms;
+        uint64_t v = (uint64_t)c->bucket_ms[c->bucket_idx] + el;
+        c->bucket_ms[c->bucket_idx] = (v > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)v;
+    }
+    c->duty_last_ms = now;
+}
+
 uint32_t ctl017_motion_duty_on_ms(const ctl017_motion_core_t *c)
 {
-    uint32_t s = 0;
+    uint64_t s = 0;
     for (unsigned i = 0; i < CTL017_DUTY_BUCKETS; i++) {
         s += c->bucket_ms[i];
     }
-    return s;
+    return (s > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)s;
 }
 
 static bool duty_exhausted(const ctl017_motion_core_t *c, const ctl017_lift_params_t *p)
 {
     return p->motion.duty_supervisor == 1u &&
-           ctl017_motion_duty_on_ms(c) >= (uint32_t)p->motion.duty_on_max_s * 1000u;
+           (!c->duty_primed || ctl017_motion_duty_on_ms(c) >= (uint32_t)p->motion.duty_on_max_s * 1000u);
 }
 
 /* ---- helpers ----------------------------------------------------------- */
@@ -213,11 +251,21 @@ static void begin_stop(ctl017_motion_core_t *c, bool abnormal, bool arrival, uin
     c->phase_start = now;
 }
 
+/* Review item 5: an asynchronous result is an event. It is reported once
+ * (one step output) and the node applies it to the sequence of the command
+ * that started the run; it never overwrites the result of a later
+ * command. */
+static void set_async(ctl017_motion_core_t *c, uint8_t result)
+{
+    c->async_result = result;
+    c->async_pending = true;
+}
+
 static void abnormal_stop(ctl017_motion_core_t *c, uint16_t fault, uint8_t result, uint64_t now)
 {
     c->faults |= fault;
     if (result != CTL017_RESULT_NONE) {
-        c->async_result = result;
+        set_async(c, result);
     }
     begin_stop(c, true, false, now);
 }
@@ -261,7 +309,9 @@ static uint8_t at_stop(const ctl017_motion_core_t *c, const ctl017_motion_in_t *
 static void core_reset(void *ctx, uint32_t now_ms)
 {
     ctl017_motion_core_t *c = core_of(ctx);
+    bool deploy = c->deploy;
     memset(c, 0, sizeof(*c));
+    c->deploy = deploy; /* build property, not state */
     (void)now_ms;
     /* Boot, node reset and watchdog reset all start here: no target, not
      * homed (recovery required), outputs off (S2 row 1). */
@@ -272,11 +322,38 @@ static void core_reset(void *ctx, uint32_t now_ms)
     c->out_off = true;
 }
 
+/* Hall change tracking (review item 6). The fresh Hall count is compared
+ * with the last one seen, and an edge is judged against the output that was
+ * applied while it happened (the previous step's drive request). Any edge
+ * while that output was off (both INH low: idle, abnormal coast, neutral
+ * before a reversal) means the column moved without us (S5.4, #177): the
+ * position is invalid and re-homing is required. Edges under a driven or
+ * braking output are expected. Called from the step and before admitting a
+ * command, so a command never runs on a count older than its tick. */
+static void track_hall(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
+{
+    const ctl017_monitor_view_t *m = in->mon;
+    if (!c->hall_seen) {
+        c->hall_seen = true;
+        c->last_hall = m->hall_count;
+        c->last_hall_change = in->now64_ms;
+    } else if (m->hall_count != c->last_hall) {
+        c->last_hall = m->hall_count;
+        c->last_hall_change = in->now64_ms;
+        c->standstill = false;
+        if (!c->applied_enable) {
+            c->hall_at_rest_events++;
+            lose_position(c);
+        }
+    }
+}
+
 /* Common admission checks of MOVE_TO_STOP and START_HOMING, in the order
  * of S3.2. Returns CTL017_RESULT_NONE when the command may go on. */
 static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
 {
-    if (ctl017_motion_config_check(in->params, rpdo1_deadline(in)) != CTL017_CFG_OK) {
+    if (in->driver_fault ||
+        ctl017_motion_config_check_profile(in->params, rpdo1_deadline(in), c->deploy) != CTL017_CFG_OK) {
         return CTL017_RESULT_NOT_AVAILABLE;
     }
     if (!in->mon->inputs_settled || (all_faults(c, in) & blocking_faults) != 0u ||
@@ -286,11 +363,14 @@ static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_i
     if (c->phase != CTL017_PH_IDLE) {
         return CTL017_RESULT_BUSY;
     }
-    if (!in->link_ok || in->clock_backwards) {
-        return CTL017_RESULT_HEARTBEAT_STALE;
-    }
+    /* F-2 (Evans, 17 Dec): no valid permit answers 0x80, also after a
+     * communication reset that left the heartbeat consumer stale. 12 only
+     * for a stale link or clock while the permit is valid. */
     if (!in->permit.valid) {
         return CTL017_RESULT_NO_PERMIT;
+    }
+    if (!in->link_ok || in->clock_backwards) {
+        return CTL017_RESULT_HEARTBEAT_STALE;
     }
     if (duty_exhausted(c, in->params)) {
         return CTL017_RESULT_NOT_AVAILABLE;
@@ -304,6 +384,7 @@ static void accept(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
     c->last_keepalive = in->now64_ms;
     c->mon_faults0 = in->mon->faults;
     c->async_result = CTL017_RESULT_NONE;
+    c->async_pending = false;
     c->hall_seen = false;
 }
 
@@ -343,10 +424,12 @@ static uint8_t cmd_home(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
 {
     const ctl017_monitor_view_t *m = in->mon;
     const ctl017_lift_params_t *p = in->params;
-    /* Position-class faults (F02, F05) do not block homing: it is their
-     * recovery (S5). Every other fault must be cleared first. */
-    uint16_t blocking = (uint16_t)(CTL017_FAULT_ALL & ~(CTL017_FAULT_F02_HALL | CTL017_FAULT_F05_HALL_SUPPLY));
-    uint8_t r = admit_common(c, in, blocking);
+    /* Review item 7: Hall faults block homing too. HOME is refused (3)
+     * while F02 or F05 is latched; with the Hall supply still bad it stays
+     * refused after CLEAR_FAULT (F05 stays latched, or result 7). Recovery
+     * is CLEAR_FAULT, then START_HOMING; clearing alone never restores the
+     * position. */
+    uint8_t r = admit_common(c, in, CTL017_FAULT_ALL);
     if (r != CTL017_RESULT_NONE) {
         return r;
     }
@@ -379,14 +462,25 @@ static uint8_t core_command(void *ctx, uint8_t op, uint8_t stop_id, const ctl017
     ctl017_motion_core_t *c = core_of(ctx);
     switch (op) {
     case CTL017_OP_STOP:
-        /* Never rejected. A stop already running abnormally stays abnormal. */
-        if (c->phase != CTL017_PH_IDLE && !(c->phase == CTL017_PH_STOPPING && c->abnormal)) {
+        /* Never rejected. A stop already running abnormally stays abnormal.
+         * Review item 4: a STOP while already STOPPING cancels any homing
+         * continuation but keeps phase_start, so repeating STOP never
+         * postpones the standstill timeout (F08). */
+        if (c->phase == CTL017_PH_STOPPING) {
+            c->after_stop = CTL017_PH_IDLE;
+            c->homing_ref_pending = false;
+        } else if (c->phase != CTL017_PH_IDLE) {
             begin_stop(c, false, false, in->now64_ms);
         }
+        /* The accepted STOP becomes the supervised command: its own
+         * keep-alive repeats refresh the deadline until standstill. */
+        c->last_keepalive = in->now64_ms;
         return 0u;
     case CTL017_OP_MOVE_TO_STOP:
+        track_hall(c, in);
         return (stop_id < CTL017_NUM_STOPS) ? cmd_move(c, stop_id, in) : 1u;
     case CTL017_OP_START_HOMING:
+        track_hall(c, in);
         return cmd_home(c, in);
     default:
         return 9u;
@@ -519,7 +613,9 @@ static bool supervise_common(ctl017_motion_core_t *c, const ctl017_motion_in_t *
         return true;
     }
     if (ctl017_expired(now, c->last_keepalive, rpdo1_deadline(in))) {
-        abnormal_stop(c, 0u, CTL017_RESULT_HEARTBEAT_STALE, now);
+        /* Review item 5: keep-alive loss latches F07 (OD: command
+         * keep-alive or core heartbeat missing during a move or homing). */
+        abnormal_stop(c, CTL017_FAULT_F07_SUPERVISION, CTL017_RESULT_HEARTBEAT_STALE, now);
         return true;
     }
     if ((uint16_t)(m->faults & ~c->mon_faults0) != 0u || (c->faults & FAULTS_OWNED) != 0u) {
@@ -624,6 +720,58 @@ static void phase_home_down(ctl017_motion_core_t *c, const ctl017_motion_in_t *i
     c->prev_lower = m->lower_limit;
 }
 
+/* Review item 4: losses win in STOPPING too. A permit loss (or a new
+ * generation), link loss, keep-alive loss (of the run's command, or of a
+ * STOP accepted during it) or motor supply loss
+ * during a stop that is not already abnormal turns it abnormal: INH low at
+ * once (no brake), any homing continuation cancelled, latched for the rest
+ * of the stop. Link and keep-alive loss latch F07 (D12, OD 0x1400:05);
+ * permit and supply loss are not faults. A new monitor fault cancels the
+ * homing continuation. Clock backwards and overrun always latch F07. */
+static void stopping_losses(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
+{
+    const ctl017_monitor_view_t *m = in->mon;
+    uint64_t now = in->now64_ms;
+    if (in->clock_backwards || in->loop_overrun) {
+        c->faults |= CTL017_FAULT_F07_SUPERVISION;
+        if (!c->abnormal) {
+            set_async(c, CTL017_RESULT_HEARTBEAT_STALE);
+        }
+        c->abnormal = true;
+        c->after_stop = CTL017_PH_IDLE;
+        c->homing_ref_pending = false;
+        return;
+    }
+    if (c->abnormal) {
+        return;
+    }
+    bool homing_pause = c->after_stop == CTL017_PH_HOME_DOWN;
+    uint8_t r = CTL017_RESULT_NONE;
+    uint16_t f = 0u;
+    if (!in->link_ok) {
+        f = CTL017_FAULT_F07_SUPERVISION;
+        r = CTL017_RESULT_HEARTBEAT_STALE;
+    } else if (!in->permit.valid || in->permit.generation != c->accepted_gen) {
+        c->stops_on_permit_loss++;
+        r = CTL017_RESULT_NO_PERMIT;
+    } else if (ctl017_expired(now, c->last_keepalive, rpdo1_deadline(in))) {
+        f = CTL017_FAULT_F07_SUPERVISION;
+        r = CTL017_RESULT_HEARTBEAT_STALE;
+    } else if (!m->motor_power_present) {
+        r = CTL017_RESULT_MOTOR_POWER;
+    } else if (homing_pause && (uint16_t)(m->faults & ~c->mon_faults0) != 0u) {
+        r = CTL017_RESULT_FAULT_ACTIVE;
+    }
+    if (r == CTL017_RESULT_NONE) {
+        return;
+    }
+    c->faults |= f;
+    set_async(c, r);
+    c->abnormal = true;
+    c->after_stop = CTL017_PH_IDLE;
+    c->homing_ref_pending = false;
+}
+
 /* STOPPING: wait for confirmed standstill (no Hall change for the quiet
  * time). F08 if it does not come within standstill_timeout_ms. */
 static void phase_stopping(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
@@ -649,7 +797,7 @@ static void phase_stopping(ctl017_motion_core_t *c, const ctl017_motion_in_t *in
         c->homed = m->position_valid;
         if (!c->homed) {
             c->pending_f02 = true;
-            c->async_result = CTL017_RESULT_FAULT_ACTIVE;
+            set_async(c, CTL017_RESULT_FAULT_ACTIVE);
         }
     }
     if (c->after_stop == CTL017_PH_HOME_DOWN && !c->abnormal) {
@@ -770,21 +918,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     const ctl017_lift_params_t *p = in->params;
     uint64_t now = in->now64_ms;
 
-    /* Hall change tracking. */
-    if (!c->hall_seen) {
-        c->hall_seen = true;
-        c->last_hall = m->hall_count;
-        c->last_hall_change = now;
-    } else if (m->hall_count != c->last_hall) {
-        c->last_hall = m->hall_count;
-        c->last_hall_change = now;
-        if (c->phase == CTL017_PH_IDLE && c->standstill) {
-            /* Hall edge at confirmed standstill with the outputs off: the
-             * column moved without us (S5.4). Position invalid, recovery. */
-            c->hall_at_rest_events++;
-            lose_position(c);
-        }
-    }
+    track_hall(c, in);
     if (c->phase == CTL017_PH_IDLE && !c->standstill && p->standstill_quiet_ms != 0u &&
         ctl017_expired(now, c->last_hall_change, p->standstill_quiet_ms)) {
         c->standstill = true;
@@ -796,6 +930,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
 
     if (p->motion.duty_supervisor == 1u) {
         duty_advance(c, p, now);
+        duty_charge(c, now);
     }
 
     if (active_phase(c)) {
@@ -809,55 +944,47 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
             }
         }
     } else if (c->phase == CTL017_PH_STOPPING) {
-        if (c->after_stop == CTL017_PH_HOME_DOWN &&
-            (in->clock_backwards || in->loop_overrun || !in->link_ok || !in->permit.valid ||
-             in->permit.generation != c->accepted_gen || !m->motor_power_present ||
-             (uint16_t)(m->faults & ~c->mon_faults0) != 0u)) {
-            /* A loss during the homing pause cancels the rest of homing. */
-            c->after_stop = CTL017_PH_IDLE;
-            c->abnormal = true;
-            c->async_result = !in->permit.valid ? CTL017_RESULT_NO_PERMIT : CTL017_RESULT_FAULT_ACTIVE;
-            if (!in->link_ok) {
-                c->faults |= CTL017_FAULT_F07_SUPERVISION; /* D12: homing includes its pause */
-                c->async_result = CTL017_RESULT_HEARTBEAT_STALE;
-            }
-        }
-        if (in->clock_backwards || in->loop_overrun) {
-            c->faults |= CTL017_FAULT_F07_SUPERVISION;
-            c->abnormal = true;
-        }
+        stopping_losses(c, in);
         phase_stopping(c, in);
     }
 
-    compute_drive(c, in, &out->drive);
-    if (out->drive.enable && !out->drive.brake && p->motion.duty_supervisor == 1u) {
-        c->bucket_ms[c->bucket_idx]++;
-        if (duty_exhausted(c, p) && active_phase(c)) {
-            /* Operating-duty budget used up mid-run: commanded stop, not a
-             * fault; new moves get cmd_result 13 until the window frees. */
-            begin_stop(c, false, false, now);
-            c->async_result = CTL017_RESULT_NOT_AVAILABLE;
-        }
+    /* Review item 8: the budget is enforced before the output is applied.
+     * Budget used up (or the next millisecond would use it up) mid-run:
+     * commanded stop, not a fault; new moves get 13 until the window frees.
+     * Homing is not exempt. */
+    if (p->motion.duty_supervisor == 1u && active_phase(c) && duty_exhausted(c, p)) {
+        begin_stop(c, false, false, now);
+        set_async(c, CTL017_RESULT_NOT_AVAILABLE);
     }
+    compute_drive(c, in, &out->drive);
+    c->duty_drove = out->drive.enable; /* braking counts too: motor current flows */
 
+    c->applied_enable = out->drive.enable; /* judged against the next Hall edge */
     out->state = wire_state(c, in);
     out->target_stop_id = c->target;
     out->faults = (uint16_t)(c->faults & FAULTS_OWNED);
     out->homed = c->homed;
     out->recovery_required = !c->homed;
     out->busy = c->phase != CTL017_PH_IDLE;
-    out->async_result = c->async_result;
+    out->async_result = c->async_pending ? c->async_result : CTL017_RESULT_NONE;
+    c->async_pending = false;
     out->invalidate_position = c->pending_invalidate;
     out->raise_f02 = c->pending_f02;
     out->ref_request = c->pending_ref;
     out->ref_dir = -1;
     out->ref_pos_um = c->ref_pos_um;
-    out->diag_cfg_missing = (uint8_t)ctl017_motion_config_check(p, rpdo1_deadline(in));
+    out->diag_cfg_missing = in->driver_fault ? (uint8_t)CTL017_CFG_DRIVER
+                                             : (uint8_t)ctl017_motion_config_check_profile(p, rpdo1_deadline(in), c->deploy);
     out->diag_hall_at_rest = c->hall_at_rest_events;
     out->diag_stops_permit_loss = c->stops_on_permit_loss;
     c->pending_invalidate = false;
     c->pending_f02 = false;
     c->pending_ref = false;
+}
+
+void ctl017_motion_core_set_deploy(ctl017_motion_core_t *c, bool deploy)
+{
+    c->deploy = deploy;
 }
 
 ctl017_motion_ops_t ctl017_motion_core_ops(ctl017_motion_core_t *c)

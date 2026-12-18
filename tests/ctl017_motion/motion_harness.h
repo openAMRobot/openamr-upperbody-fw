@@ -40,6 +40,8 @@ typedef struct {
     uint64_t now;
     int64_t pos_nm;           /* true column position */
     int64_t plant_hall_offset; /* Hall counter offset (simulated noise/jump) */
+    bool hall_supply_bad;      /* monitor view: Hall supply out of range */
+    bool driver_fault;         /* board: PWM driver not usable */
     bool referenced;
     int32_t ref_hall;
     int32_t ref_pos;
@@ -120,7 +122,7 @@ static void h_view(H *h)
     v->inputs_settled = true;
     v->lower_limit = um <= 0;
     v->upper_limit = um >= H_SWITCH_UM;
-    v->hall_supply_ok = true;
+    v->hall_supply_ok = !h->hall_supply_bad;
     v->hall_config_complete = true;
     int32_t hall = h_hall(h);
     if (hall != v->hall_count) {
@@ -169,6 +171,7 @@ static ctl017_motion_in_t *h_in(H *h)
     in->clock_backwards = h->clock_backwards;
     in->permit = h->permit;
     in->loop_overrun = h->overrun;
+    in->driver_fault = h->driver_fault;
     return in;
 }
 

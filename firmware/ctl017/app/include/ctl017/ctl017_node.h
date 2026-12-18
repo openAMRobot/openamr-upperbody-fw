@@ -44,6 +44,14 @@ typedef struct {
     uint8_t last_op;
     uint8_t last_stop_id;
     uint8_t cmd_result;
+    /* Review item 5: the accepted command (MOVE, HOME or STOP with result
+     * 0), kept apart from the last received one. Only frames identical to
+     * the accepted command refresh the keep-alive; the previous accepted
+     * command is kept too so a late repeat of it is never a new request. */
+    bool run_valid;
+    uint8_t run_seq, run_op, run_stop_id;
+    bool prev_run_valid;
+    uint8_t prev_run_seq, prev_run_op, prev_run_stop_id;
     uint32_t seen_cmd_rx;     /* rx_count of the last lift command handled */
     uint32_t seen_epoch;
     bool bus_off;
@@ -55,6 +63,8 @@ typedef struct {
     uint8_t last_nmt_state;
     uint32_t last_nmt_epoch;
     bool loop_overrun;        /* reported by the board port for the next step */
+    bool driver_fault;        /* review item 10: PWM/bridge driver init failed (sticky) */
+    bool clock_back_latched;  /* the clock went backwards since the last step (rx or step) */
     ctl017_lift_status_t status;
 } ctl017_node_t;
 
@@ -74,6 +84,10 @@ const ctl017_monitor_view_t *ctl017_node_monitor(const ctl017_node_t *n);
 /* The board port reports that the previous 1 ms step overran its budget
  * (lane H: the motion core stops and latches F07). */
 void ctl017_node_report_overrun(ctl017_node_t *n);
+/* Review item 10: the bridge driver could not be set up (PWM init failed).
+ * Sticky until reset: motion commands are refused with 13 and 0x2104:08
+ * reports CTL017_CFG_DRIVER. */
+void ctl017_node_report_driver_fault(ctl017_node_t *n);
 /* Heartbeat consumer of the base controller ACTIVE and no bus-off. */
 bool ctl017_node_link_ok(const ctl017_node_t *n);
 /* Parameter validator used for 0x2100, 0x2101 and 0x2102. */

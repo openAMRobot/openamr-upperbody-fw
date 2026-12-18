@@ -71,7 +71,8 @@ static ctl017_motion_in_t motion_in(const ctl017_node_t *n)
     in.link_ok = ctl017_node_link_ok(n);
     in.now_ms = n->now_ms;
     in.now64_ms = n->clock.now;
-    in.clock_backwards = n->clock.backwards;
+    in.clock_backwards = n->clock.backwards || n->clock_back_latched;
+    in.driver_fault = n->driver_fault;
     in.permit = ctl017_permit_transport_view(&n->permit);
     in.loop_overrun = n->loop_overrun;
     return in;
@@ -100,10 +101,26 @@ static void handle_command(ctl017_node_t *n)
     n->seen_cmd_rx = c->rx_count;
     ctl017_motion_in_t in = motion_in(n);
 
+    bool is_run = n->run_valid && c->seq == n->run_seq && c->op == n->run_op && c->stop_id == n->run_stop_id;
+    /* A STOP is never ignored as a stale repeat: it is always safe to act
+     * on (self-review of item 5). */
+    bool is_prev = c->op != CTL017_OP_STOP && n->prev_run_valid && c->seq == n->prev_run_seq &&
+                   c->op == n->prev_run_op && c->stop_id == n->prev_run_stop_id;
+    if (is_run) {
+        /* Keep-alive of the accepted command: refreshes while it runs,
+         * never executes again. The wire keeps the last received seq. */
+        if (n->mout.busy) {
+            n->motion.keepalive(n->motion.ctx, &in);
+        }
+        return;
+    }
+    if (is_prev) {
+        return; /* late repeat of an earlier accepted command: ignored */
+    }
     if (n->have_cmd && c->seq == n->last_seq) {
         if (c->op == n->last_op && c->stop_id == n->last_stop_id) {
-            /* Keep-alive: refreshes, never executes again, echoes. */
-            n->motion.keepalive(n->motion.ctx, &in);
+            /* Repeat of a refused command (BUSY, no permit, ...): echoes
+             * the earlier result, never refreshes a run (review item 5). */
             return;
         }
         /* Same seq, different content: rejected, nothing else changes. */
@@ -137,6 +154,17 @@ static void handle_command(ctl017_node_t *n)
         break;
     }
     n->cmd_result = r;
+    if (r == RES_ACCEPTED && (c->op == CTL017_OP_STOP || c->op == CTL017_OP_MOVE_TO_STOP ||
+                              c->op == CTL017_OP_START_HOMING)) {
+        n->prev_run_valid = n->run_valid;
+        n->prev_run_seq = n->run_seq;
+        n->prev_run_op = n->run_op;
+        n->prev_run_stop_id = n->run_stop_id;
+        n->run_valid = true;
+        n->run_seq = c->seq;
+        n->run_op = c->op;
+        n->run_stop_id = c->stop_id;
+    }
 }
 
 /* NMT transitions withdraw the permit and its session (S4). */
@@ -150,10 +178,23 @@ static void track_nmt(ctl017_node_t *n)
     }
 }
 
-void ctl017_node_rx(ctl017_node_t *n, const co_frame_t *f, uint32_t now_ms)
+/* One clock update. A backwards step is latched until the end of the next
+ * motion step (review item 3): the board calls rx and step with the same
+ * tick, and the second update alone would not see the discontinuity. The
+ * permit is expired against the new time before anything else uses it. */
+static void clock_tick(ctl017_node_t *n, uint32_t now_ms)
 {
     n->now_ms = now_ms;
     (void)ctl017_clock_update(&n->clock, now_ms);
+    if (n->clock.backwards) {
+        n->clock_back_latched = true;
+    }
+    ctl017_permit_transport_step(&n->permit, n->clock.now, n->clock_back_latched);
+}
+
+void ctl017_node_rx(ctl017_node_t *n, const co_frame_t *f, uint32_t now_ms)
+{
+    clock_tick(n, now_ms);
     ctl017_app_rx(&n->app, f, now_ms);
     track_nmt(n);
 #ifdef CTL017_PERMIT_COB_ID
@@ -222,12 +263,15 @@ void ctl017_node_report_overrun(ctl017_node_t *n)
     n->loop_overrun = true;
 }
 
+void ctl017_node_report_driver_fault(ctl017_node_t *n)
+{
+    n->driver_fault = true;
+}
+
 void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bus_off, uint32_t now_ms)
 {
-    n->now_ms = now_ms;
-    (void)ctl017_clock_update(&n->clock, now_ms);
+    clock_tick(n, now_ms);
     track_nmt(n);
-    ctl017_permit_transport_step(&n->permit, n->clock.now, n->clock.backwards);
     if (bus_off && !n->bus_off) {
         n->bus_off_events++;
     }
@@ -244,6 +288,7 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
     ctl017_motion_in_t min = motion_in(n);
     n->motion.step(n->motion.ctx, &min, &n->mout);
     n->loop_overrun = false;
+    n->clock_back_latched = false; /* seen by the transport and the motion step */
     if (n->mout.raise_f02) {
         ctl017_monitor_raise_f02(&n->mon);
     }
@@ -253,7 +298,11 @@ void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bu
     if (n->mout.ref_request) {
         (void)ctl017_monitor_reference_at(&n->mon, n->mout.ref_pos_um, n->mout.ref_dir);
     }
-    if (n->mout.async_result != CTL017_RESULT_NONE && n->have_cmd) {
+    /* One-shot asynchronous result of the accepted run: applied only while
+     * the run's own sequence is the last one received, so it never
+     * overwrites the result of a later (refused) command. */
+    if (n->mout.async_result != CTL017_RESULT_NONE && n->have_cmd && n->run_valid && n->run_seq == n->last_seq &&
+        n->run_op == n->last_op && n->run_stop_id == n->last_stop_id) {
         n->cmd_result = n->mout.async_result;
     }
 

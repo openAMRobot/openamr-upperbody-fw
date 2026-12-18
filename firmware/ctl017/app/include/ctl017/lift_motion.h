@@ -83,6 +83,7 @@ typedef struct {
     bool clock_backwards;          /* the clock saw time going backwards this tick */
     ctl017_permit_view_t permit;   /* normalized by the transport; all zero = no permit */
     bool loop_overrun;             /* the board port reports the previous 1 ms step overran */
+    bool driver_fault;             /* review item 10: the board's bridge driver is not usable (PWM init failed) */
 } ctl017_motion_in_t;
 
 typedef struct {
@@ -92,7 +93,7 @@ typedef struct {
     bool homed;
     bool recovery_required;
     bool busy;                 /* move, homing or stopping in progress */
-    uint8_t async_result;      /* CTL017_RESULT_NONE, or a result to report for the current seq */
+    uint8_t async_result;      /* one-shot: CTL017_RESULT_NONE, or a result for the accepted run's seq (this step only) */
     ctl017_drive_req_t drive;
     /* Requests to the monitor, applied by the node after step(). */
     bool invalidate_position;  /* drop the monitor reference (Hall edge at rest, stall, ...) */

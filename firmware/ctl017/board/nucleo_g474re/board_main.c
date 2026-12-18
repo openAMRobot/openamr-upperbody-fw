@@ -66,8 +66,11 @@ static const board_pin_t pin_getac = BOARD_GETAC_EN;
  * - PB6 (IN V) resets to analog, no pull, and is also UCPD1_CC1 with the
  *   dead-battery Rd controlled by PA9 (UCPD1_DBCC1): floating or pulled down.
  * board_bridge_safe_early() drives all four low as the first thing main()
- * does. The window from reset to that point is a hardware item (OD-7:
- * external pull-downs on both INH lines, or INH V off PB4).
+ * does. The window from reset to that point is a hardware item. OD-7
+ * selected solution (Evans, review of #27): four external pull-downs on
+ * INH U, INH V, IN U and IN V, 2.2 to 4.7 kOhm each; values still to be
+ * verified against the schematic and reset levels (PB4 pull-up). Firmware
+ * cannot cover the window before main(); bench item B-RST stays open.
  * Configuring PB4 as an output ends JTAG use of the pin (SWD unaffected). */
 static const board_pin_t pin_in_a = BOARD_IFX_IN_U;
 static const board_pin_t pin_in_b = BOARD_IFX_IN_V;
@@ -666,6 +669,59 @@ static bool pwm_timer(TIM_HandleTypeDef *h, TIM_TypeDef *inst, uint32_t ch)
 static uint16_t boot_dev_id;
 static uint8_t boot_pb4_pupen = 0xFFu;
 
+/* Review item 9: no pad may serve two functions. A lamp (or any other
+ * output or input) on an INH or IN pad would let the auxiliary output code
+ * switch the bridge. Every assigned pin of the map is compared with every
+ * other right after the early bridge safe state (INH and IN driven low)
+ * and before any other GPIO is configured; a conflict halts there
+ * (Error_Handler: bridge pins low, nothing else set up). Pure computation,
+ * no HAL call. Motion image only; the no-motion image assigns no bridge
+ * pins. */
+static bool pin_same(const board_pin_t *a, const board_pin_t *b)
+{
+    return a->port != NULL && a->port == b->port && (a->pin & b->pin) != 0u;
+}
+
+static bool board_pin_map_ok(void)
+{
+    static const board_pin_t fixed[] = {BOARD_FDCAN1_RX, BOARD_FDCAN1_TX, BOARD_HALL_A, BOARD_HALL_B,
+                                        BOARD_ISENSE, BOARD_LED
+#ifdef BOARD_SUPPLY_ADC_CHANNEL
+                                        , BOARD_SUPPLY_PIN
+#endif
+    };
+    const board_pin_t *all[32];
+    unsigned n = 0;
+    all[n++] = &pin_inh_a;
+    all[n++] = &pin_inh_b;
+    all[n++] = &pin_in_a;
+    all[n++] = &pin_in_b;
+    all[n++] = &pin_light;
+    all[n++] = &pin_getac;
+    for (unsigned k = 0; k < CTL017_NUM_STOPS; k++) {
+        all[n++] = &pin_stop[k];
+    }
+    all[n++] = &pin_lower;
+    all[n++] = &pin_upper;
+    all[n++] = &pin_motor_sense;
+    all[n++] = &pin_hall_supply;
+    all[n++] = &pin_estop2;
+    for (unsigned i = 0; i < 3u; i++) {
+        all[n++] = &pin_spare[i];
+    }
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+        all[n++] = &fixed[i];
+    }
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned j = i + 1u; j < n; j++) {
+            if (pin_same(all[i], all[j])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static void board_bridge_safe_early(void)
 {
     pin_output(&pin_inh_a, false);
@@ -805,6 +861,9 @@ int main(void)
 {
 #ifdef CTL017_LIFT_MOTION
     board_bridge_safe_early(); /* before HAL_Init and the clock setup */
+    if (!board_pin_map_ok()) {
+        Error_Handler(); /* review item 9: shared pad, before any other GPIO setup */
+    }
 #endif
     HAL_Init();
     bool hse = clock_config();
@@ -829,6 +888,10 @@ int main(void)
 #ifdef CTL017_LIFT_MOTION
     static ctl017_motion_core_t motion_core;
     ctl017_motion_ops_t motion_ops = ctl017_motion_core_ops(&motion_core);
+#ifdef BOARD_PROFILE_DEPLOY
+    /* Review item 8: duty supervision cannot be off or 100 % here. */
+    ctl017_motion_core_set_deploy(&motion_core, true);
+#endif
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, &motion_ops, 32, HAL_GetTick());
     ctl017_app_set_params_validator(&node.app, ctl017_motion_node_params_valid, NULL);
 #else
@@ -842,6 +905,12 @@ int main(void)
     tim5_init(CTL017_HALL_EDGES_X4);
 #ifdef CTL017_LIFT_MOTION
     pwm_init();
+    if (!pwm_ready) {
+        /* Review item 10: no usable bridge driver. The outputs stay off
+         * (hbridge_apply) and the node refuses motion with 13 and reports
+         * CTL017_CFG_DRIVER in 0x2104:08, so the failure is visible. */
+        ctl017_node_report_driver_fault(&node);
+    }
     iwdg_init();
     uint32_t last_step = HAL_GetTick();
 #endif

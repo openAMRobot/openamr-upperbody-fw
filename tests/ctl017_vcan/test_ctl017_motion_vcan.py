@@ -294,3 +294,19 @@ def test_motor_power_loss_and_return(lift):
         move(base, 1)
     else:
         home(base)
+
+
+def test_f2_no_permit_after_reset_communication(lift):
+    """F-2 (Evans, 17 Dec): right after reset communication and NMT start,
+    the heartbeat consumer is not active again and the permit session has
+    no grant yet. A command then answers 0x80 (no permit), not 12. Ordering,
+    not timing: two forward permit frames (50 ms apart) are needed before a
+    grant, and the command follows the NMT start at once."""
+    base, _ = lift
+    base.booted.clear()
+    base.send(0x000, [0x82, 0x10])        # reset communication
+    assert base.booted.wait(2.0), "no boot-up after reset communication"
+    base.send(0x000, [0x01, 0x10])        # NMT start
+    st = base.command(OP_HOME)
+    assert st.cmd_result == RES_NO_PERMIT, st
+    assert base.wait(lambda s: s.state == ST_HOMING, 0.3, time.monotonic()) is None
