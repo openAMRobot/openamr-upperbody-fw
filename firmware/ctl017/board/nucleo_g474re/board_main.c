@@ -66,8 +66,11 @@ static const board_pin_t pin_getac = BOARD_GETAC_EN;
  * - PB6 (IN V) resets to analog, no pull, and is also UCPD1_CC1 with the
  *   dead-battery Rd controlled by PA9 (UCPD1_DBCC1): floating or pulled down.
  * board_bridge_safe_early() drives all four low as the first thing main()
- * does. The window from reset to that point is a hardware item (OD-7:
- * external pull-downs on both INH lines, or INH V off PB4).
+ * does. The window from reset to that point is a hardware item. OD-7
+ * selected solution (Evans, review of #27): four external pull-downs on
+ * INH U, INH V, IN U and IN V, 2.2 to 4.7 kOhm each; values still to be
+ * verified against the schematic and reset levels (PB4 pull-up). Firmware
+ * cannot cover the window before main(); bench item B-RST stays open.
  * Configuring PB4 as an output ends JTAG use of the pin (SWD unaffected). */
 static const board_pin_t pin_in_a = BOARD_IFX_IN_U;
 static const board_pin_t pin_in_b = BOARD_IFX_IN_V;

@@ -489,13 +489,21 @@ static void test_stall_invalidates_position(void)
 {
     H h;
     enter(&h, ST_MOVE_UP);
+    h.p.hall_window_ms = 1000; /* rate window wider than stall_ms */
+    h.core.win_start = h.now;
+    uint32_t inv0 = h.invalidate_seen;
     h.stuck = true;
+    uint64_t last_change = h.core.last_hall_change;
     uint32_t t = 0;
     while (h_driving(&h) && t < 2000) {
         h_tick(&h);
         t++;
     }
-    CHECK(t <= h.p.stall_ms + h.p.hall_window_ms + 2u);
+    /* Review item 12: trips at last_hall_change + stall_ms, not at the
+     * looser stall_ms + hall_window_ms bound. */
+    CHECK_EQ(h.now, last_change + h.p.stall_ms);
+    CHECK(h.now < h.core.win_start + h.p.hall_window_ms);
+    CHECK(h.invalidate_seen > inv0);
     CHECK(h_drive_off(&h));
     CHECK((h.v.faults & CTL017_FAULT_F02_HALL) != 0u);
     CHECK(!h.v.position_valid); /* unlike upperbody-sw #177 */
@@ -858,10 +866,11 @@ static void test_standstill_timeout_f08(void)
  * drop homed itself, request the invalidation, refuse moves with 10 and not
  * get homed back from CLEAR_FAULT or from the still-valid monitor flag. Only
  * START_HOMING restores it. */
-static void expect_core_invalidated(H *h, uint16_t cleared_fault)
+static void expect_core_invalidated(H *h, uint16_t cleared_fault, uint32_t inv_before)
 {
     CHECK(h_drive_off(h));
-    CHECK(h->invalidate_seen > 0u);
+    /* Review item 12: compared with the count just before the injection. */
+    CHECK(h->invalidate_seen > inv_before);
     CHECK(h->v.position_valid); /* the monitor did not drop it: the core did */
     CHECK(!h->core.homed);
     CHECK(!h->out.homed);
@@ -899,83 +908,101 @@ static void test_core_invalidates_without_monitor(void)
     a.hold_valid = true;
     a.p.hall_window_ms = 1000;
     a.core.win_start = a.now;
+    uint32_t inv_a = a.invalidate_seen;
     a.stuck = true;
+    uint64_t last_change = a.core.last_hall_change;
+    uint64_t win_end = a.core.win_start + a.p.hall_window_ms;
+    uint64_t trip = 0;
     for (int i = 0; i < 2000 && h_driving(&a); i++) {
         h_tick(&a);
+        if (!h_driving(&a) && trip == 0u) {
+            trip = a.now;
+        }
     }
+    /* Review item 12: the stall branch trips at last_hall_change + stall_ms
+     * exactly, before the rate window closes. */
+    CHECK_EQ(a.core.last_hall_change, last_change);
+    CHECK_EQ(trip, last_change + a.p.stall_ms);
+    CHECK(trip < win_end);
     CHECK(a.f02_seen > 0u);
     CHECK_EQ(a.core.stops_on_supervision, 1u);
     a.stuck = false;
-    expect_core_invalidated(&a, 0u);
+    expect_core_invalidated(&a, 0u, inv_a);
 
     /* F02 wrong direction */
     H b;
     enter(&b, ST_MOVE_UP);
     b.hold_valid = true;
+    uint32_t inv_b = b.invalidate_seen;
     b.invert = -1;
     for (int i = 0; i < 200 && h_driving(&b); i++) {
         h_tick(&b);
     }
     CHECK(b.f02_seen > 0u);
     b.invert = 1;
-    expect_core_invalidated(&b, 0u);
+    expect_core_invalidated(&b, 0u, inv_b);
 
     /* F02 implausible rate (too fast) */
     H c;
     enter(&c, ST_MOVE_UP);
     c.hold_valid = true;
+    uint32_t inv_c = c.invalidate_seen;
     c.p.hall_nm_per_count = H_UM_PER_COUNT * 1000;
     for (int i = 0; i < 200 && h_driving(&c); i++) {
         c.plant_hall_offset += 1;
         h_tick(&c);
     }
     CHECK(c.f02_seen > 0u);
-    expect_core_invalidated(&c, 0u);
+    expect_core_invalidated(&c, 0u, inv_c);
 
     /* F03 overcurrent */
     H d;
     enter(&d, ST_MOVE_UP);
     d.hold_valid = true;
+    uint32_t inv_d = d.invalidate_seen;
     d.current_ma = 6000;
     for (int i = 0; i < 500 && h_driving(&d); i++) {
         h_tick(&d);
     }
     CHECK((d.out.faults & CTL017_FAULT_F03_OVERCURRENT) != 0u);
     d.current_ma = 2000;
-    expect_core_invalidated(&d, CTL017_FAULT_F03_OVERCURRENT);
+    expect_core_invalidated(&d, CTL017_FAULT_F03_OVERCURRENT, inv_d);
 
     /* F04 travel timeout */
     H e;
     enter(&e, ST_MOVE_UP);
     e.hold_valid = true;
+    uint32_t inv_e = e.invalidate_seen;
     e.p.travel_timeout_factor_pct = 100;
     e.p.travel_timeout_margin_ms = 1;
     e.core.travel_limit_ms = 500;
     h_run(&e, 200);
     CHECK((e.out.faults & CTL017_FAULT_F04_TIMEOUT) != 0u);
-    expect_core_invalidated(&e, CTL017_FAULT_F04_TIMEOUT);
+    expect_core_invalidated(&e, CTL017_FAULT_F04_TIMEOUT, inv_e);
 
     /* F08 no standstill after a stop */
     H f;
     enter(&f, ST_MOVE_UP);
     f.hold_valid = true;
+    uint32_t inv_f = f.invalidate_seen;
     CHECK_EQ(h_cmd(&f, CTL017_OP_STOP, 0), 0);
     for (int i = 0; i < 600; i++) {
         f.pos_nm += 20000;
         h_tick(&f);
     }
     CHECK((f.out.faults & CTL017_FAULT_F08_STANDSTILL) != 0u);
-    expect_core_invalidated(&f, CTL017_FAULT_F08_STANDSTILL);
+    expect_core_invalidated(&f, CTL017_FAULT_F08_STANDSTILL, inv_f);
 
     /* Hall edge at confirmed standstill with the bridge off */
     H g;
     h_init(&g);
     homed_at(&g, 1);
     g.hold_valid = true;
+    uint32_t inv_g = g.invalidate_seen;
     g.pos_nm += 300000;
     h_run(&g, 5);
     CHECK_EQ(g.core.hall_at_rest_events, 1);
-    expect_core_invalidated(&g, 0u);
+    expect_core_invalidated(&g, 0u, inv_g);
 }
 
 /* ---- drive truth table rows (S2) ---------------------------------------- */
