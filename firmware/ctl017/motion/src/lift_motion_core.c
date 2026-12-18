@@ -286,11 +286,14 @@ static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_i
     if (c->phase != CTL017_PH_IDLE) {
         return CTL017_RESULT_BUSY;
     }
-    if (!in->link_ok || in->clock_backwards) {
-        return CTL017_RESULT_HEARTBEAT_STALE;
-    }
+    /* F-2 (Evans, 17 Dec): no valid permit answers 0x80, also after a
+     * communication reset that left the heartbeat consumer stale. 12 only
+     * for a stale link or clock while the permit is valid. */
     if (!in->permit.valid) {
         return CTL017_RESULT_NO_PERMIT;
+    }
+    if (!in->link_ok || in->clock_backwards) {
+        return CTL017_RESULT_HEARTBEAT_STALE;
     }
     if (duty_exhausted(c, in->params)) {
         return CTL017_RESULT_NOT_AVAILABLE;

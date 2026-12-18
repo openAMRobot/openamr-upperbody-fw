@@ -824,10 +824,10 @@ static void test_delayed_command_after_restart(void)
     run(1);
     cmd(CTL017_OP_MOVE_TO_STOP, 2); /* delayed frame */
     run(5);
-    /* FINDING F-2: refused, but with 12 HEARTBEAT_STALE, not the 0x80 that
-     * spec 4.4 states: reset communication also resets the heartbeat
-     * consumer and that check comes first in admit_common(). */
-    CHECK_EQ(result(), CTL017_RESULT_HEARTBEAT_STALE);
+    /* F-2 (Evans, 17 Dec): no valid permit answers 0x80 even though reset
+     * communication also left the heartbeat consumer stale. */
+    CHECK(!ctl017_node_link_ok(&N));
+    CHECK_EQ(result(), CTL017_RESULT_NO_PERMIT);
     CHECK(!driving());
     pf(S1, 2, 1); /* first frame after the transition: baseline only */
     rx_last_cmd_again();

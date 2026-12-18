@@ -225,6 +225,29 @@ static void test_home_needs_permit_and_power(void)
     CHECK(h_drive_off(&h));
 }
 
+/* F-2 (Evans, 17 Dec): a command without a valid permit gets 0x80 even
+ * when the link or the clock is also bad; 12 only with a valid permit. */
+static void test_f2_no_permit_precedes_link(void)
+{
+    H h;
+    h_init(&h);
+    h_tick(&h);
+    h.link_ok = false;
+    h.permit.valid = false;
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NO_PERMIT);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_MOVE_TO_STOP, 1), CTL017_RESULT_NO_PERMIT);
+    h.link_ok = true;
+    h.clock_backwards = true;
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NO_PERMIT);
+    h.permit.valid = true;
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_HEARTBEAT_STALE);
+    h.clock_backwards = false;
+    h.link_ok = false;
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_HEARTBEAT_STALE);
+    h_run(&h, 10);
+    CHECK(h_drive_off(&h));
+}
+
 /* ---- moves ------------------------------------------------------------- */
 
 static void test_all_six_moves_and_noop(void)
@@ -1006,6 +1029,7 @@ int main(void)
     RUN(test_home_on_upper_switch_stroke_check);
     RUN(test_home_both_switches);
     RUN(test_home_needs_permit_and_power);
+    RUN(test_f2_no_permit_precedes_link);
     RUN(test_all_six_moves_and_noop);
     RUN(test_move_refusals);
     RUN(test_stop_in_every_state);
