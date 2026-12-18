@@ -1,6 +1,6 @@
 # CTL-017 lift permit object: contract proposal
 
-Status: proposal for the CTL-017 owner (Evans) and the platform lead. Agent-written, not hardware-tested, no value decided. Freezing it belongs to I8 and the CTL-017 object dictionary (owner decision of 11 Nov on platform-fw #20).
+Status: proposal for the CTL-017 owner (Evans) and the platform lead. Agent-written, not hardware-tested. The frame values of section 1.1 were decided by the owner on 15 Dec 2026; everything else is still a proposal. Freezing it belongs to I8 and the CTL-017 object dictionary (owner decision of 11 Nov on platform-fw #20).
 
 ## 1. What is fixed and what is not
 
@@ -11,7 +11,24 @@ Fixed by the owner decision on platform-fw #20:
 - A heartbeat is not a permit.
 - A dedicated cyclic permit PDO is preferred over a bit in RPDO1.
 
-Not fixed. This document names the open items and does not choose for them: COB-ID, mapping and field widths, period, timeout, how a boot or session is identified, sequence rules, reason codes.
+Not fixed. This document names the open items and does not choose for them: COB-ID, mapping and field widths, period, timeout, how a boot or session is identified, sequence rules, reason codes. Section 1.1 records what the owner decided on 15 Dec 2026 about the frame (COB-ID, widths, period, timeout, flag, reason codes); the option analysis in section 4 is kept as it was, as the record of why. What stays open is listed in section 7.
+
+### 1.1 Decided by the owner on 15 Dec 2026 (I8 lift permit design v0)
+
+The permit frame is **little-endian**, the CANopen convention: every multi-byte field is sent low byte first. It is COB-ID 0x410 (RPDO3 of node 0x10, 0x400 + 0x10), exactly 6 data bytes:
+
+| Byte | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | permit flag | u8 | 1 = permit, 0 = no permit (any other value is no permit, see 4.5) |
+| 1..2 | producer boot identity | u16, low byte first | the low 16 bits of the I8 `boot_id` |
+| 3..4 | sequence | u16, low byte first | +1 per frame |
+| 5 | reason | u8 | the table in 4.6 |
+
+Example: flag 1, boot identity 0x1234, sequence 0x0102, reason 0 is sent as `01 34 12 02 01 00`.
+
+The producer sends the frame every 50 ms. The permit is stale after 200 ms without a fresh frame (the timeout is on the CTL-017 side and is not the 300 ms heartbeat time, see 4.4).
+
+When the boot identity changes while the flag stays "permit", that permit is not trusted until a fresh permit arrives after the new boot identity (test vector P6, section 6).
 
 What this branch implements: the CANopen layer can receive the permit PDO and show it as plain data (`ctl017_permit_rx_t` in `firmware/ctl017/iface/include/ctl017/lift_iface.h`). It never acts on it. The gate logic (refusing a command, freshness, the stop on withdrawal) belongs to the lift owner and is not written here. The option is off by default.
 
@@ -26,6 +43,8 @@ One RECORD in the manufacturer area, received by RPDO3 (communication 0x1402, ma
 | 2 | producer boot identity | UNSIGNED`CTL017_PERMIT_BOOT_BITS` | changes on every base controller boot |
 | 3 | sequence | UNSIGNED`CTL017_PERMIT_SEQ_BITS` | +1 per transmission within a boot |
 | 4 | reason | UNSIGNED`CTL017_PERMIT_REASON_BITS` | why the permit is missing; values in 4.6 (0 = NONE, 1 = UNKNOWN) |
+
+Byte order: the frame is little-endian (see 1.1). The order of the fields in the table is the order of the bytes, and each multi-byte field has its low byte first.
 
 Access type is `rww`, meaning RPDO only. An SDO write is refused with abort 0x08000021, so no diagnostic tool can inject a permit. 0x1402 and 0x1602 are const. They follow the build parameters and cannot be remapped on the bus.
 
@@ -42,7 +61,7 @@ Access type is `rww`, meaning RPDO only. An SDO write is refused with abort 0x08
 | `permit_event_timer_ms` (0x1402:05) | `ctl017_app_config_t`, runtime | TODO(Evans). Stored and shown to the lift owner. This layer does not supervise it. |
 | permit period on the producer | base controller | TODO(platform lead) |
 
-Compile-time checks: the four widths must add up to 64 bits or less. The index must be a free manufacturer index. The COB-ID must lie in 0x081 to 0x57F, which keeps it out of NMT, SYNC, SDO and heartbeat. It must also not be EMCY 0x090 or any PDO of node 0x10. The EMCY IDs of other nodes (0x081 to 0x0FF) are not excluded. Using one of them is the integrator's call. If any parameter is missing while `CTL017_PERMIT_OD=ON`, configuration and compilation stop. The node also stays silent if `permit_event_timer_ms` is 0.
+Compile-time checks: the four widths must add up to 64 bits or less. The index must be a free manufacturer index. The COB-ID must lie in 0x081 to 0x57F, which keeps it out of NMT, SYNC, SDO and heartbeat. It must also not be EMCY 0x090 or one of the PDOs of node 0x10 that the node already uses (0x190, 0x210, 0x290, 0x310); the permit's own RPDO3 slot 0x410 of 1.1 is allowed. The EMCY IDs of other nodes (0x081 to 0x0FF) are not excluded. Using one of them is the integrator's call. If any parameter is missing while `CTL017_PERMIT_OD=ON`, configuration and compilation stop. The node also stays silent if `permit_event_timer_ms` is 0.
 
 Build example, where the values are placeholders for a test build and not proposals:
 `cmake -S . -B build-p -DCTL017_PERMIT_OD=ON -DCTL017_PERMIT_DEFS="CTL017_PERMIT_OD_INDEX=...;CTL017_PERMIT_COB_ID=...;CTL017_PERMIT_FLAG_BITS=...;..."`
@@ -65,6 +84,8 @@ Build example, where the values are placeholders for a test build and not propos
 - **A counter in non-volatile memory.** Consequence: it is unique until it wraps, but it costs a flash write at every boot and needs a policy for when the flash write fails.
 - **The I8 `boot_id` itself.** Consequence: the host and CTL-017 see the same identity, so the width must match I8.
 Whatever the choice: when the boot identity changes, a permit seen before the restart is no longer valid (owner decision: no automatic restoration).
+
+The decided frame (1.1) has a 16-bit boot identity. **A 16-bit identity can repeat**: by chance (probability 2^-16 for two boots) and, if it comes from a counter, after 65,536 warm resets. A restart that repeats the identity cannot be told from the old boot by the identity alone. The other withdrawal paths of the lift owner's gate (the boot-up heartbeat of the producer, any NMT transition, a sequence that goes backwards) still apply, see docs/safety/lift-motion.md section 4. Whether to widen it to 32 bits (8-byte frame) is OPEN, see section 7.
 
 ### 4.4 Period and timeout
 - The period is set on the producer. The timeout is set on CTL-017 (the lift owner's freshness check), and 0x1402:05 is offered as the place to configure it. The two are different mechanisms. Neither may reuse the 300 ms heartbeat consumer time or any other timeout (FW sprint rule: timeouts are never merged).
@@ -109,10 +130,17 @@ These vectors are for the owner's gate code and are not implemented here. Each o
 | P3 | permit "permit", wait longer than the timeout, MOVE_TO_STOP | refused (stale) |
 | P4 | moving, permit frame "no permit" | stop, target discarded |
 | P5 | moving, permit frames stop arriving | stop when the timeout expires, target discarded |
-| P6 | moving, boot identity changes and the flag stays "permit" | stop. The new boot's permit is not trusted until (owner rule). |
+| P6 | moving, boot identity changes and the flag stays "permit" | stop. The new boot's permit is not trusted until a fresh permit after the new boot identity. |
 | P7 | NMT pre-operational then start, last permit was "permit" | refused until a new permit frame arrives |
 | P8 | duplicate permit frame (same sequence) | does not refresh freshness (owner rule; choice open) |
 | P9 | sequence goes backwards within one boot | treated as no permit (choice open) |
 | P10 | permit frame shorter than the mapping | no refresh |
 | P11 | after withdrawal, permit becomes "permit" again | no motion until a new command (no replay) |
 | P12 | only base controller heartbeats, no permit frames | refused (a heartbeat is not a permit) |
+
+## 7. Open items
+
+1. **A 32-bit boot identity (8-byte frame): OPEN.** The decided frame has a 16-bit identity, which can repeat (4.3). The alternative in 4.2 is flag 8, boot 32, sequence 16, reason 8: it matches the I8 `boot_id` in full but uses all 8 bytes, so nothing can be added later without a second PDO. Not decided.
+2. How the producer generates the boot identity (random, a counter in non-volatile memory, or the I8 `boot_id` itself): 4.3.
+3. Duplicate and backwards sequence (P8, P9): "choice open" in section 6 (docs/safety/lift-motion.md section 4.2 states the rules the lane H draft implements).
+4. The value of `permit_event_timer_ms` (0x1402:05) and the other build parameters of section 3 stay TODO(Evans) until frozen in I8.
