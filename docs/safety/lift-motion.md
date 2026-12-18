@@ -255,7 +255,7 @@ All volatile, written over SDO in PRE-OPERATIONAL, 0 = not set, no defaults. Unt
 | 6 STANDSTILL | `standstill_quiet_ms` < `standstill_timeout_ms`, `sensor_debounce_ms` | |
 | 7 SWITCHES | `end_switches_wired`, `backoff_um` (0x2103:02) < switch distance | |
 | 8 REF | `ref_min_run_counts` (0x2103:05) | |
-| 9 DUTY | `duty_supervisor` (0x2103:06: 1 on, 2 off); if on, `duty_window_s` (0x2103:07), `duty_on_max_s` (0x2103:08) ≤ window | |
+| 9 DUTY | `duty_supervisor` (0x2103:06: 1 on, 2 off); if on, `duty_window_s` (0x2103:07), `duty_on_max_s` (0x2103:08) ≤ window. Deploy profile: 1 only, and `duty_on_max_s` < window (review item 8) | |
 | 10 KEEPALIVE | RPDO1 deadline 0x1400:05 | non-zero |
 
 The SDO validator refuses out-of-range writes at once (`ctl017_motion_params_valid`): duty above 1000, duty supervisor above 2, on-time above the window, stop 0 under 5 mm, stop 2 within 5 mm of the switch.
@@ -273,6 +273,13 @@ Board parameters (deploy profile, compile time): `BOARD_IFX_PWM_HZ` (IFX007T PWM
 ## 8. Operating-duty supervisor (OD-4)
 
 The DOLD column's operating duty is not known here. 0x2103:06 forces a choice: 2 = off (owner's responsibility), 1 = on with a rolling window. When on, driven time is counted in 60 buckets over `duty_window_s`. At `duty_on_max_s` the run ends with a commanded stop (async result 13, not a fault) and new moves get 13 until the window has room. "No artificial speed limit" (27 Oct 2026) is kept: the supervisor limits on-time, not speed.
+
+Review item 8:
+- Deploy profile (`BOARD_PROFILE_DEPLOY`, `ctl017_motion_core_set_deploy()`): 2 = off is refused (13, `CTL017_CFG_DUTY`), and so is `duty_on_max_s` ≥ `duty_window_s` (100 %). The monitor-fixture profile and the host tests still accept 2.
+- Conservative count: each step charges the whole time since the previous step to the output applied in it (a delayed loop is charged in full), and braking (INH high, both low sides on) counts as on-time. The budget is checked before the output is computed, so the step that would use it up never drives. Homing is not exempt.
+- Reset: the history is in RAM and lost at every reset (boot, node reset, watchdog). The core then assumes the whole budget was just used and requires a full `duty_window_s` of cooldown before the first motion, homing included (13 until then).
+- The window and budget stay owner parameters (OD-4). DOLD family data is not a verified rating of the purchased unit.
+Tests: `test_duty_supervisor`, `test_duty_conservative`, `test_duty_deploy_rules`.
 
 ## 9. Not covered
 
@@ -295,7 +302,7 @@ The DOLD column's operating duty is not known here. 0x2103:06 forces a choice: 2
 | D20 reason copied | 0x2104:02 | `test_reason_and_diagnostics` |
 | OD-1 commanded stop brakes, abnormal coasts | `compute_drive` | `test_stop_in_every_state`, `test_brake_only_when_allowed` |
 | OD-2 geometry 360 mm | `ctl017_motion_config_check` | `test_config_inconsistent` |
-| OD-4 operating duty | `duty_*` | `test_duty_supervisor` |
+| OD-4 operating duty | `duty_*` | `test_duty_supervisor`, `test_duty_conservative`, `test_duty_deploy_rules` |
 | one clock, wrap, backwards | `mono_clock.h` | `test_clock`, `test_clock_wrap_in_node`, `test_clock_backwards_in_node` |
 | overrun, watchdog | board port, `board_iwdg.h` | `test_overrun_in_node`, `test_board_iwdg`, `motion_image_safe_start` |
 | truth table | `ifx007t_drive.h`, `compute_drive`, `hbridge_apply` | `test_truth_table_rows`, `test_ramp_and_neutral`, `motion_image_safe_start` |

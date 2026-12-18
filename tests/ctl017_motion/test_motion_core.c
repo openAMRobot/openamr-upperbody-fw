@@ -1212,13 +1212,25 @@ static void test_brake_required_by_config(void)
 
 /* ---- operating-duty supervisor (S8, OD-4) ------------------------------- */
 
+static void duty_on(H *h)
+{
+    h->p.motion.duty_supervisor = 1;
+    h->p.motion.duty_window_s = 60;
+    h->p.motion.duty_on_max_s = 6; /* 10 % of 60 s, test values (OD-4) */
+}
+
 static void test_duty_supervisor(void)
 {
     H h;
     h_init(&h);
-    h.p.motion.duty_supervisor = 1;
-    h.p.motion.duty_window_s = 60;
-    h.p.motion.duty_on_max_s = 6; /* 10 % of 60 s, test values */
+    duty_on(&h);
+    /* Review item 8: after a reset the history is unknown, so a full
+     * window of cooldown comes first. Homing is not exempt. */
+    h_tick(&h);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+    h_run(&h, 59000);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+    h_run(&h, 1100);
     CHECK(h_home(&h));
     uint32_t moves = 0;
     uint8_t r = 0;
@@ -1234,8 +1246,12 @@ static void test_duty_supervisor(void)
             break;
         }
     }
-    CHECK(ctl017_motion_duty_on_ms(&h.core) <= 6000u + 1u);
-    CHECK(r == CTL017_RESULT_NOT_AVAILABLE || h.out.async_result == CTL017_RESULT_NOT_AVAILABLE);
+    /* Driving never exceeds the budget; braking time is charged as well
+     * (conservative), so only the final braked stop can go past it. */
+    CHECK(h.enable_ms <= 6000u);
+    CHECK(ctl017_motion_duty_on_ms(&h.core) >= h.enable_ms);
+    CHECK(ctl017_motion_duty_on_ms(&h.core) <= 6000u + h.p.standstill_timeout_ms);
+    CHECK(r == CTL017_RESULT_NOT_AVAILABLE || !h.out.homed);
     CHECK(moves < 40u);
     /* After the window frees up, moves are allowed again. */
     h_run(&h, 61000);
@@ -1243,6 +1259,72 @@ static void test_duty_supervisor(void)
         CHECK(h_home(&h));
     }
     CHECK(ctl017_motion_duty_on_ms(&h.core) < 6000u);
+
+    /* A reset forgets the history: full cooldown again. */
+    h.ops.reset(h.ops.ctx, (uint32_t)h.now);
+    h_tick(&h);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+}
+
+/* Review item 8: a late step charges the whole elapsed time, and the budget
+ * is enforced before the output is applied. */
+static void test_duty_conservative(void)
+{
+    H h;
+    h_init(&h);
+    duty_on(&h);
+    h_tick(&h);
+    h_run(&h, 60100); /* reset cooldown */
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), 0);
+    h_run(&h, 50);
+    CHECK(h.out.drive.enable);
+    uint32_t before = ctl017_motion_duty_on_ms(&h.core);
+    h.now += 250; /* the loop was delayed by 250 ms (plant did not move) */
+    h.keepalive_on = true;
+    h.ops.keepalive(h.ops.ctx, h_in(&h));
+    h_tick(&h);
+    CHECK(ctl017_motion_duty_on_ms(&h.core) >= before + 251u);
+    /* Budget almost gone: the step that exhausts it never drives. */
+    H g;
+    h_init(&g);
+    duty_on(&g);
+    h_tick(&g);
+    h_run(&g, 60100);
+    CHECK_EQ(h_cmd(&g, CTL017_OP_START_HOMING, 0), 0);
+    uint32_t drive_ticks = 0;
+    for (int i = 0; i < 20000 && g.core.phase != CTL017_PH_IDLE; i++) {
+        h_tick(&g);
+        if (g.out.drive.enable && !g.out.drive.brake) {
+            drive_ticks++;
+        }
+        CHECK(!(g.out.drive.enable && ctl017_motion_duty_on_ms(&g.core) >= 6000u && !g.out.drive.brake));
+    }
+    CHECK(drive_ticks <= 6000u);
+}
+
+/* Review item 8: the deploy profile cannot turn supervision off or set it
+ * to 100 %. */
+static void test_duty_deploy_rules(void)
+{
+    H h;
+    h_init(&h);
+    CHECK(ctl017_motion_config_check(&h.p, 300) == CTL017_CFG_OK); /* off (2) is fine off-deploy */
+    CHECK(ctl017_motion_config_check_profile(&h.p, 300, true) == CTL017_CFG_DUTY);
+    duty_on(&h);
+    CHECK(ctl017_motion_config_check_profile(&h.p, 300, true) == CTL017_CFG_OK);
+    h.p.motion.duty_on_max_s = h.p.motion.duty_window_s; /* 100 % */
+    CHECK(ctl017_motion_config_check(&h.p, 300) == CTL017_CFG_OK);
+    CHECK(ctl017_motion_config_check_profile(&h.p, 300, true) == CTL017_CFG_DUTY);
+    /* The core in deploy mode refuses with 13, and keeps the mode across a
+     * reset. */
+    H d;
+    h_init(&d);
+    ctl017_motion_core_set_deploy(&d.core, true);
+    d.ops.reset(d.ops.ctx, (uint32_t)d.now);
+    CHECK(d.core.deploy);
+    h_tick(&d);
+    CHECK_EQ(h_cmd(&d, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+    CHECK_EQ(d.out.diag_cfg_missing, CTL017_CFG_DUTY);
 }
 
 int main(void)
@@ -1287,5 +1369,7 @@ int main(void)
     RUN(test_repeated_stop_keeps_deadline);
     RUN(test_brake_required_by_config);
     RUN(test_duty_supervisor);
+    RUN(test_duty_conservative);
+    RUN(test_duty_deploy_rules);
     TEST_MAIN_END();
 }

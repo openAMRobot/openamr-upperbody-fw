@@ -829,6 +829,10 @@ int main(void)
 #ifdef CTL017_LIFT_MOTION
     static ctl017_motion_core_t motion_core;
     ctl017_motion_ops_t motion_ops = ctl017_motion_core_ops(&motion_core);
+#ifdef BOARD_PROFILE_DEPLOY
+    /* Review item 8: duty supervision cannot be off or 100 % here. */
+    ctl017_motion_core_set_deploy(&motion_core, true);
+#endif
     (void)ctl017_node_init(&node, &cfg, can_send, NULL, &motion_ops, 32, HAL_GetTick());
     ctl017_app_set_params_validator(&node.app, ctl017_motion_node_params_valid, NULL);
 #else

@@ -33,6 +33,12 @@ static bool rate_pair_ok(uint16_t lo, uint16_t hi)
 
 ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms)
 {
+    return ctl017_motion_config_check_profile(p, rpdo1_deadline_ms, false);
+}
+
+ctl017_motion_cfg_t ctl017_motion_config_check_profile(const ctl017_lift_params_t *p, uint16_t rpdo1_deadline_ms,
+                                                       bool deploy)
+{
     const ctl017_motion_params_t *m = &p->motion;
     if (!ctl017_monitor_hall_config_complete(p)) {
         return CTL017_CFG_HALL;
@@ -75,7 +81,11 @@ ctl017_motion_cfg_t ctl017_motion_config_check(const ctl017_lift_params_t *p, ui
         if (m->duty_window_s == 0u || m->duty_on_max_s == 0u || m->duty_on_max_s > m->duty_window_s) {
             return CTL017_CFG_DUTY;
         }
-    } else if (m->duty_supervisor != 2u) {
+        if (deploy && m->duty_on_max_s >= m->duty_window_s) {
+            return CTL017_CFG_DUTY; /* review item 8: 100 % is no supervision */
+        }
+    } else if (m->duty_supervisor != 2u || deploy) {
+        /* Review item 8: the deploy profile cannot turn supervision off. */
         return CTL017_CFG_DUTY;
     }
     if (rpdo1_deadline_ms == 0u) {
@@ -123,6 +133,18 @@ static uint32_t bucket_len_ms(const ctl017_lift_params_t *p)
 static void duty_advance(ctl017_motion_core_t *c, const ctl017_lift_params_t *p, uint64_t now)
 {
     uint32_t len = bucket_len_ms(p);
+    if (!c->duty_primed) {
+        /* Review item 8: the on-time history is lost at every reset (boot,
+         * node reset, watchdog). Assume the whole budget was used just
+         * before it: a full window of cooldown before the first motion. */
+        c->duty_primed = true;
+        memset(c->bucket_ms, 0, sizeof(c->bucket_ms));
+        c->bucket_start = now;
+        c->bucket_idx = 0u;
+        c->bucket_ms[0] = (uint32_t)p->motion.duty_on_max_s * 1000u;
+        c->duty_last_ms = now;
+        return;
+    }
     unsigned guard = 0;
     while (now >= c->bucket_start + len && guard < CTL017_DUTY_BUCKETS) {
         c->bucket_start += len;
@@ -137,19 +159,33 @@ static void duty_advance(ctl017_motion_core_t *c, const ctl017_lift_params_t *p,
     }
 }
 
+/* Review item 8: charge the on-time conservatively. The output applied in
+ * the previous step stayed on until now, however late this step is; the
+ * whole elapsed time goes into the current bucket (the newest, so it ages
+ * out last). Called before the new output is computed. */
+static void duty_charge(ctl017_motion_core_t *c, uint64_t now)
+{
+    if (c->duty_drove && now > c->duty_last_ms) {
+        uint64_t el = now - c->duty_last_ms;
+        uint64_t v = (uint64_t)c->bucket_ms[c->bucket_idx] + el;
+        c->bucket_ms[c->bucket_idx] = (v > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)v;
+    }
+    c->duty_last_ms = now;
+}
+
 uint32_t ctl017_motion_duty_on_ms(const ctl017_motion_core_t *c)
 {
-    uint32_t s = 0;
+    uint64_t s = 0;
     for (unsigned i = 0; i < CTL017_DUTY_BUCKETS; i++) {
         s += c->bucket_ms[i];
     }
-    return s;
+    return (s > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)s;
 }
 
 static bool duty_exhausted(const ctl017_motion_core_t *c, const ctl017_lift_params_t *p)
 {
     return p->motion.duty_supervisor == 1u &&
-           ctl017_motion_duty_on_ms(c) >= (uint32_t)p->motion.duty_on_max_s * 1000u;
+           (!c->duty_primed || ctl017_motion_duty_on_ms(c) >= (uint32_t)p->motion.duty_on_max_s * 1000u);
 }
 
 /* ---- helpers ----------------------------------------------------------- */
@@ -273,7 +309,9 @@ static uint8_t at_stop(const ctl017_motion_core_t *c, const ctl017_motion_in_t *
 static void core_reset(void *ctx, uint32_t now_ms)
 {
     ctl017_motion_core_t *c = core_of(ctx);
+    bool deploy = c->deploy;
     memset(c, 0, sizeof(*c));
+    c->deploy = deploy; /* build property, not state */
     (void)now_ms;
     /* Boot, node reset and watchdog reset all start here: no target, not
      * homed (recovery required), outputs off (S2 row 1). */
@@ -314,7 +352,7 @@ static void track_hall(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
  * of S3.2. Returns CTL017_RESULT_NONE when the command may go on. */
 static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
 {
-    if (ctl017_motion_config_check(in->params, rpdo1_deadline(in)) != CTL017_CFG_OK) {
+    if (ctl017_motion_config_check_profile(in->params, rpdo1_deadline(in), c->deploy) != CTL017_CFG_OK) {
         return CTL017_RESULT_NOT_AVAILABLE;
     }
     if (!in->mon->inputs_settled || (all_faults(c, in) & blocking_faults) != 0u ||
@@ -891,6 +929,7 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
 
     if (p->motion.duty_supervisor == 1u) {
         duty_advance(c, p, now);
+        duty_charge(c, now);
     }
 
     if (active_phase(c)) {
@@ -908,16 +947,16 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
         phase_stopping(c, in);
     }
 
-    compute_drive(c, in, &out->drive);
-    if (out->drive.enable && !out->drive.brake && p->motion.duty_supervisor == 1u) {
-        c->bucket_ms[c->bucket_idx]++;
-        if (duty_exhausted(c, p) && active_phase(c)) {
-            /* Operating-duty budget used up mid-run: commanded stop, not a
-             * fault; new moves get cmd_result 13 until the window frees. */
-            begin_stop(c, false, false, now);
-            set_async(c, CTL017_RESULT_NOT_AVAILABLE);
-        }
+    /* Review item 8: the budget is enforced before the output is applied.
+     * Budget used up (or the next millisecond would use it up) mid-run:
+     * commanded stop, not a fault; new moves get 13 until the window frees.
+     * Homing is not exempt. */
+    if (p->motion.duty_supervisor == 1u && active_phase(c) && duty_exhausted(c, p)) {
+        begin_stop(c, false, false, now);
+        set_async(c, CTL017_RESULT_NOT_AVAILABLE);
     }
+    compute_drive(c, in, &out->drive);
+    c->duty_drove = out->drive.enable; /* braking counts too: motor current flows */
 
     c->applied_enable = out->drive.enable; /* judged against the next Hall edge */
     out->state = wire_state(c, in);
@@ -933,12 +972,17 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     out->ref_request = c->pending_ref;
     out->ref_dir = -1;
     out->ref_pos_um = c->ref_pos_um;
-    out->diag_cfg_missing = (uint8_t)ctl017_motion_config_check(p, rpdo1_deadline(in));
+    out->diag_cfg_missing = (uint8_t)ctl017_motion_config_check_profile(p, rpdo1_deadline(in), c->deploy);
     out->diag_hall_at_rest = c->hall_at_rest_events;
     out->diag_stops_permit_loss = c->stops_on_permit_loss;
     c->pending_invalidate = false;
     c->pending_f02 = false;
     c->pending_ref = false;
+}
+
+void ctl017_motion_core_set_deploy(ctl017_motion_core_t *c, bool deploy)
+{
+    c->deploy = deploy;
 }
 
 ctl017_motion_ops_t ctl017_motion_core_ops(ctl017_motion_core_t *c)
