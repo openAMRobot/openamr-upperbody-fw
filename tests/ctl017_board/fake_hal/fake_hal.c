@@ -496,6 +496,9 @@ HAL_StatusTypeDef HAL_TIM_PWM_Init(TIM_HandleTypeDef *h)
         return HAL_ERROR;
     }
     rec(h->Instance == TIM3 ? "HAL_TIM_PWM_Init TIM3" : "HAL_TIM_PWM_Init TIM4");
+    if (fake.pwm_fail == 1) {
+        return HAL_ERROR;
+    }
     HAL_TIM_PWM_MspInit(h);
     h->Instance->ARR = h->Init.Period;
     h->Instance->PSC = h->Init.Prescaler;
@@ -514,6 +517,9 @@ HAL_StatusTypeDef HAL_TIM_PWM_ConfigChannel(TIM_HandleTypeDef *h, TIM_OC_InitTyp
 
 HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *h, uint32_t ch)
 {
+    if (fake.pwm_fail == 2 && h->Instance == TIM4) {
+        return HAL_ERROR;
+    }
     h->Instance->pwm_on[ch / 4u] = true;
     return HAL_OK;
 }

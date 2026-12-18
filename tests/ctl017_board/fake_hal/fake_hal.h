@@ -41,6 +41,7 @@ typedef struct {
     uint32_t iwdg_pr, iwdg_rlr, iwdg_refreshes;
     uint32_t last_refresh_tick;
     int pwm_inits;
+    int pwm_fail;              /* 1: HAL_TIM_PWM_Init fails, 2: HAL_TIM_PWM_Start fails (TIM4) */
     void (*on_refresh)(void);
     uint32_t tim5_inits, tim5_mode;
     uint32_t adc_value[FAKE_ADC_CHANNELS];

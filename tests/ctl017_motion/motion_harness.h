@@ -41,6 +41,7 @@ typedef struct {
     int64_t pos_nm;           /* true column position */
     int64_t plant_hall_offset; /* Hall counter offset (simulated noise/jump) */
     bool hall_supply_bad;      /* monitor view: Hall supply out of range */
+    bool driver_fault;         /* board: PWM driver not usable */
     bool referenced;
     int32_t ref_hall;
     int32_t ref_pos;
@@ -170,6 +171,7 @@ static ctl017_motion_in_t *h_in(H *h)
     in->clock_backwards = h->clock_backwards;
     in->permit = h->permit;
     in->loop_overrun = h->overrun;
+    in->driver_fault = h->driver_fault;
     return in;
 }
 

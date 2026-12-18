@@ -83,6 +83,7 @@ typedef struct {
     bool clock_backwards;          /* the clock saw time going backwards this tick */
     ctl017_permit_view_t permit;   /* normalized by the transport; all zero = no permit */
     bool loop_overrun;             /* the board port reports the previous 1 ms step overran */
+    bool driver_fault;             /* review item 10: the board's bridge driver is not usable (PWM init failed) */
 } ctl017_motion_in_t;
 
 typedef struct {

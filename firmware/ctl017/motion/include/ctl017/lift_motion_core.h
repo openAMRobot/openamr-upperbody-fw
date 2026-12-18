@@ -58,6 +58,7 @@ typedef enum {
     CTL017_CFG_REF,           /* ref_min_run_counts */
     CTL017_CFG_DUTY,          /* operating-duty supervisor choice and values */
     CTL017_CFG_KEEPALIVE,     /* RPDO1 deadline (0x1400:05) */
+    CTL017_CFG_DRIVER,        /* review item 10: the board's bridge driver (PWM) failed to start */
 } ctl017_motion_cfg_t;
 
 typedef struct {

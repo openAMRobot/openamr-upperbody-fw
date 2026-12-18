@@ -72,6 +72,7 @@ static ctl017_motion_in_t motion_in(const ctl017_node_t *n)
     in.now_ms = n->now_ms;
     in.now64_ms = n->clock.now;
     in.clock_backwards = n->clock.backwards || n->clock_back_latched;
+    in.driver_fault = n->driver_fault;
     in.permit = ctl017_permit_transport_view(&n->permit);
     in.loop_overrun = n->loop_overrun;
     return in;
@@ -258,6 +259,11 @@ static void build_status(ctl017_node_t *n)
 void ctl017_node_report_overrun(ctl017_node_t *n)
 {
     n->loop_overrun = true;
+}
+
+void ctl017_node_report_driver_fault(ctl017_node_t *n)
+{
+    n->driver_fault = true;
 }
 
 void ctl017_node_step(ctl017_node_t *n, const ctl017_board_inputs_t *in, bool bus_off, uint32_t now_ms)

@@ -352,7 +352,8 @@ static void track_hall(ctl017_motion_core_t *c, const ctl017_motion_in_t *in)
  * of S3.2. Returns CTL017_RESULT_NONE when the command may go on. */
 static uint8_t admit_common(const ctl017_motion_core_t *c, const ctl017_motion_in_t *in, uint16_t blocking_faults)
 {
-    if (ctl017_motion_config_check_profile(in->params, rpdo1_deadline(in), c->deploy) != CTL017_CFG_OK) {
+    if (in->driver_fault ||
+        ctl017_motion_config_check_profile(in->params, rpdo1_deadline(in), c->deploy) != CTL017_CFG_OK) {
         return CTL017_RESULT_NOT_AVAILABLE;
     }
     if (!in->mon->inputs_settled || (all_faults(c, in) & blocking_faults) != 0u ||
@@ -972,7 +973,8 @@ static void core_step(void *ctx, const ctl017_motion_in_t *in, ctl017_motion_out
     out->ref_request = c->pending_ref;
     out->ref_dir = -1;
     out->ref_pos_um = c->ref_pos_um;
-    out->diag_cfg_missing = (uint8_t)ctl017_motion_config_check_profile(p, rpdo1_deadline(in), c->deploy);
+    out->diag_cfg_missing = in->driver_fault ? (uint8_t)CTL017_CFG_DRIVER
+                                             : (uint8_t)ctl017_motion_config_check_profile(p, rpdo1_deadline(in), c->deploy);
     out->diag_hall_at_rest = c->hall_at_rest_events;
     out->diag_stops_permit_loss = c->stops_on_permit_loss;
     c->pending_invalidate = false;

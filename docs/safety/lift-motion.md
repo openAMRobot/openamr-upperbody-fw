@@ -257,6 +257,7 @@ All volatile, written over SDO in PRE-OPERATIONAL, 0 = not set, no defaults. Unt
 | 8 REF | `ref_min_run_counts` (0x2103:05) | |
 | 9 DUTY | `duty_supervisor` (0x2103:06: 1 on, 2 off); if on, `duty_window_s` (0x2103:07), `duty_on_max_s` (0x2103:08) ≤ window. Deploy profile: 1 only, and `duty_on_max_s` < window (review item 8) | |
 | 10 KEEPALIVE | RPDO1 deadline 0x1400:05 | non-zero |
+| 11 DRIVER | not a parameter: the board's bridge driver (TIM3/TIM4 PWM) failed to initialise or start (review item 10). Sticky until reset; motion commands get 13, INH and IN stay GPIO low | board sets it |
 
 The SDO validator refuses out-of-range writes at once (`ctl017_motion_params_valid`): duty above 1000, duty supervisor above 2, on-time above the window, stop 0 under 5 mm, stop 2 within 5 mm of the switch.
 

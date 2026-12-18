@@ -790,6 +790,42 @@ static void motion_pb4_pupen_cat4_clear(void)
 }
 #endif
 
+#ifdef CTL017_LIFT_MOTION
+/* Review item 10: a PWM set-up failure refuses motion visibly: 0x2104:08
+ * reports CTL017_CFG_DRIVER (11), a START_HOMING answers 13, INH and IN
+ * stay low for the whole run. */
+static void motion_pwm_failure_refuses(int mode)
+{
+    prepare();
+    fake.pwm_fail = mode;
+    at_nmt(20, 0x01);
+    at_sdo_r(30, 0x2104, 8);
+    uint8_t home[3] = {1, CTL017_OP_START_HOMING, 0};
+    at_frame(40, (uint16_t)(0x200u + NODE), 3, home);
+    CHECK_EQ(run_board(200), FAKE_EXIT_DONE);
+    CHECK_EQ(fake_hal_find("Error_Handler", 0), -1);
+    CHECK_EQ(sdo_upload_reply(0x2104, 8, 30) & 0xFFu, 11u);
+    const fake_frame_t *s1 = last_tx(ID_TPDO1);
+    CHECK(s1 != NULL && s1->data[6] == CTL017_RESULT_NOT_AVAILABLE);
+    const board_pin_t inh_u = BOARD_IFX_INH_U, inh_v = BOARD_IFX_INH_V, in_u = BOARD_IFX_IN_U, in_v = BOARD_IFX_IN_V;
+    CHECK_EQ(inh_u.port->odr & inh_u.pin, 0);
+    CHECK_EQ(inh_v.port->odr & inh_v.pin, 0);
+    CHECK_EQ(in_u.port->odr & in_u.pin, 0);
+    CHECK_EQ(in_v.port->odr & in_v.pin, 0);
+    CHECK_EQ(fake_gpioa.mode[7], GPIO_MODE_OUTPUT_PP); /* IN U (PA7) never handed to the timer */
+}
+
+static void motion_pwm_init_failure(void)
+{
+    motion_pwm_failure_refuses(1);
+}
+
+static void motion_pwm_start_failure(void)
+{
+    motion_pwm_failure_refuses(2);
+}
+#endif
+
 #ifdef BOARD_TEST_PIN_ALIAS
 /* Review item 9: the lamp on a bridge pad (BOARD_HEAD_LIGHT set by the
  * build of this target to an INH or IN pin). The board halts before
@@ -840,6 +876,8 @@ int main(void)
     ISOLATED(motion_pb4_pupen_diag);
     ISOLATED(motion_pb4_pupen_cat4_set);
     ISOLATED(motion_pb4_pupen_cat4_clear);
+    ISOLATED(motion_pwm_init_failure);
+    ISOLATED(motion_pwm_start_failure);
 #ifdef CTL017_PERMIT_COB_ID
     ISOLATED(motion_permit_expiry_rx_then_step_199);
     ISOLATED(motion_permit_expiry_rx_then_step_200);

@@ -902,6 +902,12 @@ int main(void)
     tim5_init(CTL017_HALL_EDGES_X4);
 #ifdef CTL017_LIFT_MOTION
     pwm_init();
+    if (!pwm_ready) {
+        /* Review item 10: no usable bridge driver. The outputs stay off
+         * (hbridge_apply) and the node refuses motion with 13 and reports
+         * CTL017_CFG_DRIVER in 0x2104:08, so the failure is visible. */
+        ctl017_node_report_driver_fault(&node);
+    }
     iwdg_init();
     uint32_t last_step = HAL_GetTick();
 #endif

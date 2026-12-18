@@ -1197,6 +1197,24 @@ static void test_repeated_stop_keeps_deadline(void)
     CHECK_EQ(g.enable_ms, before);
 }
 
+/* Review item 10: with the board's bridge driver unusable, every motion
+ * command is refused with 13, the diagnostic names the driver, and the
+ * output stays off. */
+static void test_driver_fault_refuses(void)
+{
+    H h;
+    h_init(&h);
+    h.driver_fault = true;
+    h_tick(&h);
+    CHECK_EQ(h.out.diag_cfg_missing, CTL017_CFG_DRIVER);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_MOVE_TO_STOP, 1), CTL017_RESULT_NOT_AVAILABLE);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_STOP, 0), 0);
+    h_run(&h, 500);
+    CHECK(h_drive_off(&h));
+    CHECK_EQ(h.enable_ms, 0u);
+}
+
 /* Deploy configuration: braking on a healthy commanded stop is required. */
 static void test_brake_required_by_config(void)
 {
@@ -1368,6 +1386,7 @@ int main(void)
     RUN(test_loss_wins_in_stopping);
     RUN(test_repeated_stop_keeps_deadline);
     RUN(test_brake_required_by_config);
+    RUN(test_driver_fault_refuses);
     RUN(test_duty_supervisor);
     RUN(test_duty_conservative);
     RUN(test_duty_deploy_rules);
