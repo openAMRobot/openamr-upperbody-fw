@@ -36,7 +36,7 @@ IFX007T half-bridges: IN U = PA7 (TIM3_CH2, AF2), IN V = PB6 (TIM4_CH1, AF2), IN
 | 4 | moving down (dir -1) | high | high | 0 | PWM duty | same |
 | 5 | abnormal stop: any fault, permit loss, link loss, keep-alive loss, motor power loss, overrun, clock backwards, F08 | low | low | 0 | 0 | `test_permit_loss_in_every_state`, `test_heartbeat_missing`, `test_motor_power_loss_and_return`, `test_brake_only_when_allowed` |
 | 6 | commanded STOP or arrival, motor power present, no fault latched, `stop_mode_brake` set | high | high | 0 | 0 (both low sides on) | `test_stop_in_every_state` |
-| 7 | as 6 with `stop_mode_brake` clear | low | low | 0 | 0 | `test_brake_only_when_allowed` |
+| 7 | as 6 with `stop_mode_brake` clear (core level only; the deploy configuration check refuses `stop_mode_brake` = false with result 13, review item 4) | low | low | 0 | 0 | `test_brake_only_when_allowed`, `test_brake_required_by_config` |
 | 8 | neutral before a reversal | low for at least `neutral_ms`, after standstill | low | 0 | 0 | `test_ramp_and_neutral`, `test_reversal_after_stop_waits_neutral` |
 
 Rules:
@@ -205,6 +205,8 @@ An upper-switch activation while homing down (not started on it) is F02. During 
 | no Hall change for `stall_ms` after `hall_start_grace_ms` | INH low, result 3 | F02 | invalid |
 | rate over `hall_window_ms` above the max, or below the min after the ramp | INH low, result 3 | F02 | invalid |
 | MOVE: end switch in the direction of travel, or position lost | INH low, result 3 | F02 | invalid |
+
+Losses win in STOPPING too (review item 4, `stopping_losses()`): during a commanded stop, an arrival or duty stop, or the homing pause, a permit loss or generation change (0x80), link loss (12, F07), keep-alive loss of the run's command or of a STOP accepted during it (12, F07), or motor supply loss (11) turns the stop abnormal at once: no brake, both INH low, homing continuation cancelled, latched until standstill. A new monitor fault cancels the homing continuation (3). Clock backwards and overrun latch F07 in every state. A repeated STOP cancels any continuation but never moves `phase_start`, so the F08 standstill deadline is fixed from the first stop (`test_loss_wins_in_stopping`, `test_repeated_stop_keeps_deadline`). Braking on a healthy commanded stop is required in the deploy configuration (`stop_mode_brake` true, `CTL017_CFG_DRIVE` otherwise). The brake is dynamic braking (both low sides on) while the column decelerates; it is not a static holding claim after the IFX007T is off or the internal cutoff has opened (owner question H-5).
 
 Arrival: when the remaining distance in the direction of travel is at most `stop_lead_um` (braking distance, bench value), STOPPING with braking (row 6).
 

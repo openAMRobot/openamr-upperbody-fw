@@ -50,7 +50,7 @@ typedef enum {
     CTL017_CFG_OK = 0,
     CTL017_CFG_HALL,          /* monitor Hall config (scale, edges, direction, jump limit, stops) */
     CTL017_CFG_GEOMETRY,      /* stops, switch distance and the 5 mm offsets */
-    CTL017_CFG_DRIVE,         /* duties, ramp, neutral, speeds */
+    CTL017_CFG_DRIVE,         /* duties, ramp, neutral, speeds, stop_mode_brake */
     CTL017_CFG_SUPERVISION,   /* Hall window, rates, stall, wrong direction, travel timeout */
     CTL017_CFG_CURRENT,       /* current sense scale, overcurrent limit and time */
     CTL017_CFG_STANDSTILL,    /* standstill quiet time and timeout, debounce */

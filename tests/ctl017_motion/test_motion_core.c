@@ -984,6 +984,128 @@ static void test_brake_only_when_allowed(void)
     CHECK(h_drive_off(&f)); /* stays abnormal, no braking */
 }
 
+/* ---- review item 4: losses win in STOPPING and the homing pause --------- */
+
+/* Keep the Hall count changing (column still coasting) so the stop does not
+ * reach standstill by itself. */
+static void h_jiggle(H *h, uint32_t ms)
+{
+    for (uint32_t i = 0; i < ms; i++) {
+        h->plant_hall_offset += (h->now % 2u) ? 1 : -1;
+        h_tick(h);
+    }
+}
+
+typedef enum { L_PERMIT, L_GEN, L_LINK, L_KEEPALIVE, L_SUPPLY, L_N } loss_t;
+
+static void apply_loss(H *h, loss_t l)
+{
+    switch (l) {
+    case L_PERMIT: h->permit.valid = false; break;
+    case L_GEN: h->permit.generation++; break;
+    case L_LINK: h->link_ok = false; break;
+    case L_KEEPALIVE: h->keepalive_on = false; break;
+    case L_SUPPLY: h->v.motor_power_present = false; break;
+    default: break;
+    }
+}
+
+static void test_loss_wins_in_stopping(void)
+{
+    static const uint8_t want[L_N] = {CTL017_RESULT_NO_PERMIT, CTL017_RESULT_NO_PERMIT, CTL017_RESULT_HEARTBEAT_STALE,
+                                      CTL017_RESULT_HEARTBEAT_STALE, CTL017_RESULT_MOTOR_POWER};
+    for (int l = 0; l < L_N; l++) {
+        for (int pause = 0; pause < 2; pause++) {
+            H h;
+            if (pause) {
+                enter(&h, ST_HOME_PAUSE); /* STOPPING with the homing continuation */
+            } else {
+                enter(&h, ST_MOVE_UP);
+                CHECK_EQ(h_cmd(&h, CTL017_OP_STOP, 0), 0);
+                h_tick(&h);
+                CHECK(h_braking(&h)); /* healthy commanded stop brakes */
+            }
+            CHECK(h.core.phase == CTL017_PH_STOPPING);
+            apply_loss(&h, (loss_t)l);
+            if (l == L_KEEPALIVE) {
+                uint64_t ka = h.core.last_keepalive;
+                while (h.now < ka + 299u) {
+                    h_jiggle(&h, 1);
+                }
+                CHECK(h.core.phase == CTL017_PH_STOPPING);
+                CHECK(!h.core.abnormal); /* +299 ms: still inside the deadline */
+                h_jiggle(&h, 1);         /* +300 ms */
+            } else {
+                h_jiggle(&h, 1);
+            }
+            /* Loss wins: INH low at once (no brake), continuation gone. */
+            CHECK(h_drive_off(&h));
+            CHECK(h.core.abnormal);
+            CHECK(h.core.after_stop == CTL017_PH_IDLE);
+            CHECK_EQ(h.out.async_result, want[l]);
+            bool f07 = (h.out.faults & CTL017_FAULT_F07_SUPERVISION) != 0u;
+            CHECK_EQ(f07, l == L_LINK || l == L_KEEPALIVE);
+            /* Latched: restoring the input does not bring the brake or the
+             * homing back. */
+            h.permit.valid = true;
+            h.link_ok = true;
+            h.keepalive_on = true;
+            h.v.motor_power_present = true;
+            uint32_t before = h.enable_ms;
+            for (int i = 0; i < 3000; i++) {
+                h_tick(&h);
+                CHECK(h_drive_off(&h));
+            }
+            CHECK_EQ(h.enable_ms, before);
+            CHECK(!h.out.busy);
+            CHECK(h.core.phase == CTL017_PH_IDLE);
+        }
+    }
+}
+
+/* A repeated STOP never postpones the standstill timeout (F08). */
+static void test_repeated_stop_keeps_deadline(void)
+{
+    H h;
+    enter(&h, ST_MOVE_UP);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_STOP, 0), 0);
+    uint64_t t0 = h.now;
+    while (h.now < t0 + h.p.standstill_timeout_ms - 1u) {
+        h_jiggle(&h, 1);
+        if ((h.now - t0) % 100u == 0u) {
+            CHECK_EQ(h_cmd(&h, CTL017_OP_STOP, 0), 0); /* new seq STOP, again */
+        }
+    }
+    CHECK_EQ(h.out.faults & CTL017_FAULT_F08_STANDSTILL, 0);
+    h_jiggle(&h, 2);
+    CHECK((h.out.faults & CTL017_FAULT_F08_STANDSTILL) != 0u);
+    CHECK(h_drive_off(&h));
+    /* STOP during the homing pause cancels the continuation, same deadline. */
+    H g;
+    enter(&g, ST_HOME_PAUSE);
+    uint64_t s0 = g.core.phase_start;
+    h_jiggle(&g, 10);
+    CHECK_EQ(h_cmd(&g, CTL017_OP_STOP, 0), 0);
+    CHECK(g.core.after_stop == CTL017_PH_IDLE);
+    CHECK_EQ(g.core.phase_start, s0);
+    uint32_t before = g.enable_ms;
+    h_run(&g, 3000);
+    CHECK_EQ(g.enable_ms, before);
+}
+
+/* Deploy configuration: braking on a healthy commanded stop is required. */
+static void test_brake_required_by_config(void)
+{
+    H h;
+    h_init(&h);
+    h.p.stop_mode_brake = false;
+    CHECK(ctl017_motion_config_check(&h.p, 300) == CTL017_CFG_DRIVE);
+    h_tick(&h);
+    CHECK_EQ(h_cmd(&h, CTL017_OP_START_HOMING, 0), CTL017_RESULT_NOT_AVAILABLE);
+    h.p.stop_mode_brake = true;
+    CHECK(ctl017_motion_config_check(&h.p, 300) == CTL017_CFG_OK);
+}
+
 /* ---- operating-duty supervisor (S8, OD-4) ------------------------------- */
 
 static void test_duty_supervisor(void)
@@ -1055,6 +1177,9 @@ int main(void)
     RUN(test_ramp_and_neutral);
     RUN(test_reversal_after_stop_waits_neutral);
     RUN(test_brake_only_when_allowed);
+    RUN(test_loss_wins_in_stopping);
+    RUN(test_repeated_stop_keeps_deadline);
+    RUN(test_brake_required_by_config);
     RUN(test_duty_supervisor);
     TEST_MAIN_END();
 }
