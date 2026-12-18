@@ -35,3 +35,11 @@ if(NOT CTL017_PERMIT_OD AND NOT CTL017_LIFT_MOTION)
             -DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/golden/no_motion_176d0e1.sha256
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_trace.cmake)
 endif()
+
+# Review item 1: the spec's opcode table, the OD description and the EDS
+# must match lift_iface.h.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME test_spec_opcodes
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_spec_opcodes.py)
+endif()

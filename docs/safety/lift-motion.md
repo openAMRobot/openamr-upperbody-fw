@@ -69,7 +69,16 @@ Bench item **B-RST**: scope INH U, INH V, IN U, IN V across power-on, NRST and I
 
 ## 3. Commands
 
-RPDO1 (unchanged layout): seq, op, stop. STOP = 0, MOVE_TO_STOP = 1, START_HOMING = 2, CLEAR_FAULT = 3 (`lift_iface.h`). Stops 0/1/2 = L1000/L1175/L1350, tolerance ±2 mm (D3).
+RPDO1 (unchanged layout): seq, op, stop. Opcodes as in `lift_iface.h` and `docs/ctl017_object_dictionary.md` (0x2010:02); `tests/ctl017/check_spec_opcodes.py` parses this table against the header:
+
+| op | Name | Header constant |
+|---|---|---|
+| 0 | STOP | `CTL017_OP_STOP` |
+| 1 | MOVE_TO_STOP | `CTL017_OP_MOVE_TO_STOP` |
+| 2 | CLEAR_FAULT | `CTL017_OP_CLEAR_FAULT` |
+| 3 | START_HOMING | `CTL017_OP_START_HOMING` |
+
+Stops 0/1/2 = L1000/L1175/L1350, tolerance ±2 mm (D3).
 
 ### 3.1 cmd_result codes (D11)
 
