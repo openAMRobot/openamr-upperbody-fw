@@ -6,7 +6,7 @@ Status: proposal for the CTL-017 owner (Evans) and the platform lead. Agent-writ
 
 Fixed by the owner decision on platform-fw #20:
 - The STM32H723 base controller is the only producer of the lift permit. CTL-017 is the final local gate.
-- The permit is false at boot. It is withdrawn at once when a condition is lost, and it is never restored automatically or replayed.
+- The permit is false at boot. It is withdrawn at once when a condition is lost. Permit may be recomputed from fresh evidence. After a withdrawal or timeout seen by CTL-017, motion needs a new permit generation and a new command; a keep-alive cannot restart it.
 - CTL-017 refuses MOVE_TO_STOP and START_HOMING without a valid permit. While moving it checks that the permit stays fresh, and it stops and drops the target on withdrawal or expiry.
 - A heartbeat is not a permit.
 - A dedicated cyclic permit PDO is preferred over a bit in RPDO1.
@@ -26,7 +26,7 @@ The permit frame is **little-endian**, the CANopen convention: every multi-byte 
 
 Example: flag 1, boot identity 0x1234, sequence 0x0102, reason 0 is sent as `01 34 12 02 01 00`.
 
-The producer sends the frame every 50 ms. The permit is stale after 200 ms without a fresh frame (the timeout is on the CTL-017 side and is not the 300 ms heartbeat time, see 4.4).
+The producer sends the frame every 50 ms. The permit is stale after 200 ms without a fresh frame (the timeout is on the CTL-017 side and is not the 300 ms heartbeat time, see 4.4). The 200 ms counts from the last valid grant received by CTL-017, plus receiver service latency; if the base controller goes silent (for example on a failed clock), queued grants may still arrive, and expiry and no-replay are to be verified on the real receiver.
 
 When the boot identity changes while the flag stays "permit", that permit is not trusted until a fresh permit arrives after the new boot identity (test vector P6, section 6).
 
