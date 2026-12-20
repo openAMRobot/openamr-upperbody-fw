@@ -83,7 +83,7 @@ Build example, where the values are placeholders for a test build and not propos
 - **A random value at each boot.** Consequence: it needs no storage. Two boots can produce the same value, with probability 2^-bits.
 - **A counter in non-volatile memory.** Consequence: it is unique until it wraps, but it costs a flash write at every boot and needs a policy for when the flash write fails.
 - **The I8 `boot_id` itself.** Consequence: the host and CTL-017 see the same identity, so the width must match I8.
-Whatever the choice: when the boot identity changes, a permit seen before the restart is no longer valid (owner decision: no automatic restoration).
+Whatever the choice: when the boot identity changes, a permit seen before the restart is no longer valid (owner decision: not carried over after a restart).
 
 The decided frame (1.1) has a 16-bit boot identity. **A 16-bit identity can repeat**: by chance (probability 2^-16 for two boots) and, if it comes from a counter, after 65,536 warm resets. A restart that repeats the identity cannot be told from the old boot by the identity alone. The other withdrawal paths of the lift owner's gate (the boot-up heartbeat of the producer, any NMT transition, a sequence that goes backwards) still apply, see docs/safety/lift-motion.md section 4. Whether to widen it to 32 bits (8-byte frame) is OPEN, see section 7.
 
