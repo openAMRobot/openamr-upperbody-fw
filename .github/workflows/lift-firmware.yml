@@ -66,6 +66,7 @@ jobs:
           fetch-depth: 0
       - name: Compare
         run: |
+          set -euo pipefail
           tools/sync/check_shared_modules.sh --source .platform-fw | tee -a "$GITHUB_STEP_SUMMARY"
 
   g491-image:
