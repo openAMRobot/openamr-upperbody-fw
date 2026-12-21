@@ -49,7 +49,7 @@ static void hb(uint8_t state)
 
 static void permit_raw(uint8_t flag, uint16_t boot, uint16_t seq, uint8_t dlc)
 {
-    const uint8_t d[6] = {flag, (uint8_t)boot, (uint8_t)(boot >> 8), (uint8_t)seq, (uint8_t)(seq >> 8), flag == 1u ? 0u : 2u};
+    const uint8_t d[8] = {flag, (uint8_t)boot, (uint8_t)(boot >> 8), (uint8_t)seq, (uint8_t)(seq >> 8), flag == 1u ? 0u : 2u, 0u, 0u};
     const lift_frame_t f = mk(0x410u, dlc, d);
     rx(&f);
 }
