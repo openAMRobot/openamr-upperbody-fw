@@ -7,10 +7,12 @@
  * edges stop and the current falls while the driver supply stays up. There is no switch signal.
  *
  * While driven:
- *   current >= jam_ma for jam_ms                           OVERCURRENT
+ *   current >= jam_ma for jam_ms                           OVERCURRENT (jam)
  *   no Hall edge for silence_ms, and
  *     current <= cutoff_ma for the last silence_ms         REACHED (circuit open: the end switch)
- *     otherwise                                            STALL (current flows, nothing moves)
+ *     current between cutoff_ma and jam_ma                 STALL (current flows, nothing moves)
+ *     current >= jam_ma                                    nothing yet: the jam time decides
+ * conducted: a valid sample above cutoff_ma since start.
  *
  * The current must be sampled with the bridge continuously on (no PWM), so a low reading is not
  * an off-phase sample. A broken motor lead also reads as REACHED; the core tells the two apart by
@@ -38,6 +40,7 @@ typedef struct {
     uint32_t low_since_ms;
     bool high;
     uint32_t high_since_ms;
+    bool conducted;
 } internal_cutoff_t;
 
 /* false for an inconsistent configuration (zero times, cutoff_ma not below jam_ma). */

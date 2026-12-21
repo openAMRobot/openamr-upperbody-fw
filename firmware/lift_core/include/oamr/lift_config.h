@@ -18,7 +18,14 @@ extern "C" {
 
 #define LIFT_STOP_COUNT 3u
 
+/* S3 rating of the column (Hexalift, 10 %): at most 60 s energized, then at least 540 s rest. */
+#define LIFT_DUTY_ON_LIMIT_MS 60000u
+#define LIFT_DUTY_OFF_LIMIT_MS 540000u
+
 typedef struct {
+    /* true only in a profile whose bench values were measured and signed off; otherwise HOME and MOVE
+     * answer NOT_AVAILABLE (13) */
+    bool commissioned;
     /* geometry */
     uint32_t stroke_um;                 /* usable stroke between the two cut-offs */
     uint32_t end_margin_um;             /* kept free at each end */
@@ -44,7 +51,8 @@ typedef struct {
  * true when the configuration is usable:
  *   - every stop lies within [end_margin_um, stroke_um - end_margin_um], strictly increasing;
  *   - non-zero scale, tolerance, back-off, speed and times; stop_timeout_ms > standstill_ms;
- *   - the duty is at most 10 % (off >= 9 x on), the S3 rating of the column.
+ *   - the duty is within the column's S3 rating: on at most 60 s, off at least 540 s.
+ * It does not check commissioned: an uncommissioned profile is valid but refuses motion.
  */
 bool lift_config_valid(const lift_config_t *cfg);
 

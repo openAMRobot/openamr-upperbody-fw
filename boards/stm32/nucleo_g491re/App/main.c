@@ -3,9 +3,10 @@
  * CTL-017 lift controller on NUCLEO-G491RE.
  *
  * Loop, once per millisecond:
- *   time (platform-fw tick_clock: TIM2 1 MHz against the SysTick ms) -> CAN service -> received
- *   frames to the node in order (a command steps the core at once) -> one core step -> status
- *   frames -> watchdog refresh only on measured clock progress.
+ *   time (platform-fw tick_clock: TIM2 1 MHz against the SysTick ms) -> CAN service (a lost frame
+ *   or bus-off is reported to the node first) -> received frames to the node in order (a command
+ *   steps the core at once) -> one core step -> status frames -> watchdog refresh only on measured
+ *   clock progress. Core and node take all time from the tick clock; their first step is the origin.
  * The bridge inputs are low from SystemInit on (board_early.c) and change only through the core.
  */
 #include "board.h"
@@ -76,8 +77,8 @@ int main(void)
     hw.supply.ctx = &sense;
     hw.end_stop.ops = &internal_cutoff_ops;
     hw.end_stop.ctx = &cutoff;
-    lift_core_init(&core, &oamr_lift_config, &hw, board_ms());
-    lift_node_init(&node, &node_cfg, &core, board_ms());
+    lift_core_init(&core, &oamr_lift_config, &hw);
+    lift_node_init(&node, &node_cfg, &core);
     board_iwdg_start();
 
     for (;;) {
@@ -94,7 +95,9 @@ int main(void)
         clock_ok = oamr_tick_clock_usable(&clock, st);
         now_ms = (uint32_t)(now_us / 1000u);
 
-        board_can_service(&can, now_us);
+        if (board_can_service(&can, now_us)) {
+            lift_node_link_lost(&node);
+        }
         for (i = 0u; i < RX_PER_PASS && board_can_receive(&can, &f); ++i) {
             lift_node_rx(&node, &f, now_ms, clock_ok);
         }

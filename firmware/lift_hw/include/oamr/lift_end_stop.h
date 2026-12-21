@@ -10,8 +10,9 @@
  *
  * Verdicts:
  *   REACHED      the end of travel: the motor circuit is open (no Hall edges, no current)
- *   STALL        no Hall edges although current flows (jam or Hall failure)
- *   OVERCURRENT  current above the jam limit for the jam time
+ *   STALL        no Hall edges although normal current flows (Hall failure or a stall below the jam limit)
+ *   OVERCURRENT  current above the jam limit for the jam time (jam)
+ * conducted() tells whether the motor circuit carried current during this drive.
  */
 #include <stdint.h>
 #include <stdbool.h>
@@ -39,6 +40,8 @@ typedef struct {
     void (*start)(void *ctx, uint32_t now_ms);
     /* Every core step while the motor is driven. */
     lift_end_verdict_t (*update)(void *ctx, const lift_end_stop_in_t *in);
+    /* A valid current sample above the open-circuit level was seen since start(). */
+    bool (*conducted)(void *ctx);
 } lift_end_stop_ops_t;
 
 typedef struct {

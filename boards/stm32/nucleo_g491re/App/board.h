@@ -43,7 +43,9 @@ typedef struct {
 bool board_can_init(board_can_t *can, const lift_node_config_t *cfg);
 bool board_can_receive(board_can_t *can, lift_frame_t *f);
 bool board_can_send(void *ctx, const lift_frame_t *f, bool priority); /* ctx: board_can_t */
-void board_can_service(board_can_t *can, uint64_t now_us);
+/* Once per pass before receiving: true if frames or the bus were lost (receive overrun, bus-off)
+ * since the last call; bus-off recovery is started after that is reported. */
+bool board_can_service(board_can_t *can, uint64_t now_us);
 
 /* board_iwdg.c */
 uint8_t board_reset_cause(void); /* read and clear the reset flags */

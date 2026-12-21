@@ -210,7 +210,7 @@ static void test_cutoff_verdicts(void)
     CHECK(v == LIFT_END_NONE);
     CHECK(feed(&ic, 300u, 300u, 0u) == LIFT_END_REACHED);
 
-    /* current flows, nothing moves: stall, never reached */
+    /* normal current flows, nothing moves: stall, never reached */
     internal_cutoff_ops.start(&ic, 0u);
     for (t = 0u; t <= 300u; ++t) {
         v = feed(&ic, t, t, 2000u);
@@ -233,6 +233,34 @@ static void test_cutoff_verdicts(void)
     }
     CHECK(v == LIFT_END_NONE);
     CHECK(feed(&ic, 500u, 5u, 9000u) == LIFT_END_OVERCURRENT);
+
+    /* frozen Hall: high current is a jam after the jam time, never STALL first; normal current is STALL */
+    internal_cutoff_ops.start(&ic, 0u);
+    for (t = 0u; t < 500u; ++t) {
+        v = feed(&ic, t, t, 9000u);
+        CHECK(v == LIFT_END_NONE);
+    }
+    CHECK(feed(&ic, 500u, 500u, 9000u) == LIFT_END_OVERCURRENT);
+    internal_cutoff_ops.start(&ic, 0u);
+    for (t = 0u; t < 300u; ++t) {
+        v = feed(&ic, t, t, 3000u);
+    }
+    CHECK(v == LIFT_END_NONE);
+    CHECK(feed(&ic, 300u, 300u, 3000u) == LIFT_END_STALL);
+
+    /* conducted: only a valid sample above the open-circuit level counts */
+    internal_cutoff_ops.start(&ic, 0u);
+    (void)feed(&ic, 0u, 0u, 150u);
+    CHECK(!internal_cutoff_ops.conducted(&ic));
+    {
+        const lift_end_stop_in_t bad = {1u, 0u, false, 5000u};
+        (void)internal_cutoff_ops.update(&ic, &bad);
+    }
+    CHECK(!internal_cutoff_ops.conducted(&ic));
+    (void)feed(&ic, 2u, 0u, 151u);
+    CHECK(internal_cutoff_ops.conducted(&ic));
+    internal_cutoff_ops.start(&ic, 3u);
+    CHECK(!internal_cutoff_ops.conducted(&ic));
 
     /* an invalid current reading never gives a verdict */
     {

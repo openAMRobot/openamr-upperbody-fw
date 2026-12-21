@@ -13,6 +13,7 @@ typedef struct {
     lift_position_sample_t pos;
     lift_supply_sample_t sup;
     lift_end_verdict_t verdict;
+    bool conducted;
     unsigned end_starts;
     lift_motor_cmd_t applied;
     unsigned applies;
@@ -67,10 +68,16 @@ static lift_end_verdict_t fake_end_update(void *ctx, const lift_end_stop_in_t *i
     return f->verdict;
 }
 
+static bool fake_end_conducted(void *ctx)
+{
+    const fake_hw_t *f = ctx;
+    return f->conducted;
+}
+
 static const lift_position_ops_t fake_pos_ops = {fake_pos_read};
 static const lift_supply_ops_t fake_sup_ops = {fake_sup_read};
 static const lift_motor_ops_t fake_motor_ops = {fake_motor_apply};
-static const lift_end_stop_ops_t fake_end_ops = {fake_end_start, fake_end_update};
+static const lift_end_stop_ops_t fake_end_ops = {fake_end_start, fake_end_update, fake_end_conducted};
 
 static inline lift_hw_t fake_hw_bind(fake_hw_t *f)
 {
@@ -81,6 +88,7 @@ static inline lift_hw_t fake_hw_bind(fake_hw_t *f)
     f->sup.vs_valid = true;
     f->sup.vs_mv = 24000u;
     f->sup.current_valid = true;
+    f->conducted = true;
     hw.motor.ops = &fake_motor_ops;
     hw.motor.ctx = f;
     hw.position.ops = &fake_pos_ops;

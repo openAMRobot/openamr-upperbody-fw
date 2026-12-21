@@ -148,10 +148,7 @@ bool board_can_receive(board_can_t *can, lift_frame_t *f)
     volatile uint32_t *e;
     uint32_t w[2];
 
-    if ((status & FDCAN_RXF0S_RF0L) != 0u) {
-        can->rx_lost++;
-        FDCAN1->IR = FDCAN_IR_RF0L;
-    }
+    (void)can;
     if ((status & FDCAN_RXF0S_F0FL) == 0u) {
         return false;
     }
@@ -178,12 +175,21 @@ bool board_can_send(void *ctx, const lift_frame_t *f, bool priority)
     return r == OAMR_CAN_TX_SENT;
 }
 
-void board_can_service(board_can_t *can, uint64_t now_us)
+bool board_can_service(board_can_t *can, uint64_t now_us)
 {
+    bool lost = false;
+
     can->now_us = now_us;
     oamr_can_tx_poll(&can->tx, now_us);
+    if ((FDCAN1->IR & FDCAN_IR_RF0L) != 0u) {
+        FDCAN1->IR = FDCAN_IR_RF0L;
+        can->rx_lost++;
+        lost = true;
+    }
     if ((FDCAN1->PSR & FDCAN_PSR_BO) != 0u && (FDCAN1->CCCR & FDCAN_CCCR_INIT) != 0u) {
         can->bus_off++;
+        lost = true;
         FDCAN1->CCCR &= ~FDCAN_CCCR_INIT; /* recovery after 129 x 11 recessive bits */
     }
+    return lost;
 }

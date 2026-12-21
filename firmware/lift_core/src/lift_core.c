@@ -14,9 +14,19 @@ static bool driving(lift_motor_cmd_t out)
     return out == LIFT_MOTOR_UP || out == LIFT_MOTOR_DOWN;
 }
 
+static bool same_cmd(const lift_cmd_t *a, const lift_cmd_t *b)
+{
+    return a->seq == b->seq && a->op == b->op && a->stop_id == b->stop_id;
+}
+
 static int32_t position_um(const lift_core_t *c)
 {
     return (int32_t)(((int64_t)c->count - c->home_count) * (int64_t)c->cfg.nm_per_count / 1000);
+}
+
+static int32_t um_to_counts(const lift_core_t *c, uint32_t um)
+{
+    return (int32_t)(((uint64_t)um * 1000u + c->cfg.nm_per_count - 1u) / c->cfg.nm_per_count);
 }
 
 static uint32_t travel_timeout_ms(const lift_core_t *c, uint32_t distance_um)
@@ -24,20 +34,41 @@ static uint32_t travel_timeout_ms(const lift_core_t *c, uint32_t distance_um)
     return (uint32_t)(((uint64_t)distance_um * 1000u) / c->cfg.speed_min_um_s) + c->cfg.timeout_margin_ms;
 }
 
-static int32_t backoff_counts(const lift_core_t *c)
-{
-    return (int32_t)(((uint64_t)c->cfg.backoff_um * 1000u + c->cfg.nm_per_count - 1u) / c->cfg.nm_per_count);
-}
-
 static bool vs_present(const lift_core_t *c)
 {
     return c->sup.vs_valid && c->sup.vs_mv >= c->cfg.vs_min_mv;
 }
 
+static bool standing_still(const lift_core_t *c)
+{
+    return c->now_ms - c->last_edge_ms >= c->cfg.standstill_ms;
+}
+
+static void drop_reference(lift_core_t *c)
+{
+    c->homed = false;
+    c->home_pending = false;
+}
+
 static void fault(lift_core_t *c, uint16_t bit)
 {
     c->faults = (uint16_t)(c->faults | bit);
-    c->homed = false;
+    drop_reference(c);
+}
+
+static void publish(lift_core_t *c, uint8_t seq, uint8_t result)
+{
+    c->last_seq = seq;
+    c->result = result;
+}
+
+/* The outcome of the accepted command, once, under its own sequence number. */
+static void publish_run(lift_core_t *c, uint8_t result)
+{
+    if (c->run_open) {
+        publish(c, c->run.seq, result);
+        c->run_open = false;
+    }
 }
 
 static void enter(lift_core_t *c, lift_phase_t phase, lift_motor_cmd_t out, uint32_t timeout_ms)
@@ -47,34 +78,35 @@ static void enter(lift_core_t *c, lift_phase_t phase, lift_motor_cmd_t out, uint
     c->phase_start_ms = c->now_ms;
     c->phase_timeout_ms = timeout_ms;
     c->phase_start_count = c->count;
+    c->phase_best_travel = 0;
     if (driving(out)) {
         c->hw.end_stop.ops->start(c->hw.end_stop.ctx, c->now_ms);
     }
 }
 
-static void set_run_result(lift_core_t *c, uint8_t result)
-{
-    if (c->last_seq == c->run_seq) {
-        c->result = result;
-    }
-}
-
-/* A loss or a fault: OFF at once, the run is discarded. */
+/* A loss or a fault: OFF at once, the target and any home candidate are discarded. */
 static void abort_run(lift_core_t *c, uint8_t result)
 {
     c->has_target = false;
-    set_run_result(c, result);
+    c->home_pending = false;
+    publish_run(c, result);
     enter(c, LIFT_PHASE_STOPPING, LIFT_MOTOR_OFF, c->cfg.stop_timeout_ms);
 }
 
+/* A STOP command: brakes a healthy run, discards the target, never resumes anything. */
 static void stop(lift_core_t *c)
 {
-    if (!run_active(c->phase)) {
+    c->keepalive_ms = c->now_ms;
+    if (!run_active(c->phase) && c->phase != LIFT_PHASE_STOPPING) {
         return;
     }
     c->has_target = false;
-    enter(c, LIFT_PHASE_STOPPING, (driving(c->out) && vs_present(c) && c->faults == 0u) ? LIFT_MOTOR_BRAKE : LIFT_MOTOR_OFF,
-          c->cfg.stop_timeout_ms);
+    c->home_pending = false;
+    c->run_open = false;
+    if (run_active(c->phase)) {
+        enter(c, LIFT_PHASE_STOPPING, (driving(c->out) && vs_present(c) && c->faults == 0u) ? LIFT_MOTOR_BRAKE : LIFT_MOTOR_OFF,
+              c->cfg.stop_timeout_ms);
+    }
 }
 
 static void finish_stop(lift_core_t *c)
@@ -84,11 +116,15 @@ static void finish_stop(lift_core_t *c)
     if (c->has_target) {
         const int32_t err = position_um(c) - c->target_um;
 
-        if (err > (int32_t)c->cfg.stop_tol_um || err < -(int32_t)c->cfg.stop_tol_um) {
-            set_run_result(c, LIFT_RESULT_STOP_MISSED);
-        }
-        c->has_target = false;
+        publish_run(c, (err > (int32_t)c->cfg.stop_tol_um || err < -(int32_t)c->cfg.stop_tol_um) ? LIFT_RESULT_STOP_MISSED
+                                                                                                  : LIFT_RESULT_OK);
     }
+    if (c->home_pending) {
+        c->homed = true;
+        publish_run(c, LIFT_RESULT_OK);
+    }
+    c->has_target = false;
+    c->home_pending = false;
 }
 
 static void sense(lift_core_t *c)
@@ -100,22 +136,27 @@ static void sense(lift_core_t *c)
         if (c->out != LIFT_MOTOR_OFF || run_active(c->phase)) {
             fault(c, LIFT_FAULT_HALL);
         }
-        c->homed = false;
+        drop_reference(c);
         c->have_count = false;
         return;
     }
     if (c->have_count && c->pos.count != c->count) {
         c->last_edge_ms = c->now_ms;
-        if (c->phase == LIFT_PHASE_IDLE) {
-            c->homed = false; /* moved while the drive was off */
+        if (c->out == LIFT_MOTOR_OFF) {
+            drop_reference(c); /* moved while the drive was off: idle, coast or the homing pause */
+            if (c->phase == LIFT_PHASE_HOME_PAUSE) {
+                fault(c, LIFT_FAULT_STANDSTILL);
+            }
         }
     }
     c->count = c->pos.count;
     c->have_count = true;
 }
 
-static uint8_t loss(const lift_core_t *c, const lift_link_view_t *link)
+/* Why an energized phase must end now; *supervision is set for a link or keep-alive loss (F07). */
+static uint8_t loss(const lift_core_t *c, const lift_link_view_t *link, bool *supervision)
 {
+    *supervision = false;
     if (c->faults != 0u) {
         return LIFT_RESULT_FAULT;
     }
@@ -125,7 +166,8 @@ static uint8_t loss(const lift_core_t *c, const lift_link_view_t *link)
     if (!link->permit_valid || link->permit_generation != c->run_generation) {
         return LIFT_RESULT_NO_PERMIT;
     }
-    if (!link->link_ok) {
+    if (!link->link_ok || c->now_ms - c->keepalive_ms >= c->cfg.keepalive_ms) {
+        *supervision = true;
         return LIFT_RESULT_LINK;
     }
     if (!vs_present(c)) {
@@ -146,8 +188,17 @@ static void run_drive(lift_core_t *c)
     lift_end_stop_in_t in;
     lift_end_verdict_t v;
 
-    if (signed_travel < -(int32_t)c->cfg.wrong_dir_counts) {
-        fault(c, LIFT_FAULT_HALL);
+    if (signed_travel > c->phase_best_travel) {
+        c->phase_best_travel = signed_travel;
+    }
+    if (signed_travel < c->phase_best_travel - (int32_t)c->cfg.wrong_dir_counts) {
+        fault(c, LIFT_FAULT_HALL); /* moved back against the drive from its furthest point */
+        abort_run(c, LIFT_RESULT_FAULT);
+        return;
+    }
+    if (c->phase == LIFT_PHASE_HOME_DOWN &&
+        signed_travel > um_to_counts(c, c->cfg.stroke_um) + (int32_t)c->cfg.wrong_dir_counts) {
+        fault(c, LIFT_FAULT_TRAVEL); /* further down than the whole stroke without a cut-off */
         abort_run(c, LIFT_RESULT_FAULT);
         return;
     }
@@ -167,7 +218,7 @@ static void run_drive(lift_core_t *c)
         return;
     }
     if (since >= c->phase_timeout_ms) {
-        fault(c, LIFT_FAULT_TIMEOUT);
+        fault(c, LIFT_FAULT_TRAVEL);
         abort_run(c, LIFT_RESULT_FAULT);
         return;
     }
@@ -179,9 +230,14 @@ static void run_drive(lift_core_t *c)
             enter(c, LIFT_PHASE_STOPPING, LIFT_MOTOR_BRAKE, c->cfg.stop_timeout_ms);
             c->has_target = true;
         }
-    } else if (c->phase == LIFT_PHASE_HOME_UP && travel >= backoff_counts(c)) {
+    } else if (c->phase == LIFT_PHASE_HOME_UP && travel >= um_to_counts(c, c->cfg.backoff_um)) {
+        if (!c->hw.end_stop.ops->conducted(c->hw.end_stop.ctx)) {
+            fault(c, LIFT_FAULT_CUTOFF); /* Hall travel without current: not proof of a closed circuit */
+            abort_run(c, LIFT_RESULT_FAULT);
+            return;
+        }
         c->home_count = c->cutoff_count;
-        c->homed = true;
+        c->home_pending = true;
         enter(c, LIFT_PHASE_STOPPING, LIFT_MOTOR_BRAKE, c->cfg.stop_timeout_ms);
     }
 }
@@ -189,21 +245,21 @@ static void run_drive(lift_core_t *c)
 static void supervise(lift_core_t *c, const lift_link_view_t *link)
 {
     const uint32_t since = c->now_ms - c->phase_start_ms;
-    const uint32_t since_edge = c->now_ms - c->last_edge_ms;
+    bool supervision;
+    uint8_t r;
 
     if (run_active(c->phase)) {
-        uint8_t r = loss(c, link);
-
-        if (r == LIFT_RESULT_OK && c->now_ms - c->keepalive_ms >= c->cfg.keepalive_ms) {
-            r = LIFT_RESULT_LINK;
-        }
+        r = loss(c, link, &supervision);
         if (r != LIFT_RESULT_OK) {
+            if (supervision) {
+                fault(c, LIFT_FAULT_LINK);
+            }
             abort_run(c, r);
             return;
         }
         if (c->phase != LIFT_PHASE_HOME_PAUSE) {
             run_drive(c);
-        } else if (since_edge >= c->cfg.standstill_ms && since >= c->cfg.standstill_ms) {
+        } else if (standing_still(c) && since >= c->cfg.standstill_ms) {
             enter(c, LIFT_PHASE_HOME_UP, LIFT_MOTOR_UP, travel_timeout_ms(c, c->cfg.backoff_um));
         } else if (since >= c->phase_timeout_ms) {
             fault(c, LIFT_FAULT_STANDSTILL);
@@ -211,18 +267,31 @@ static void supervise(lift_core_t *c, const lift_link_view_t *link)
         }
         return;
     }
-    if (c->phase == LIFT_PHASE_STOPPING) {
-        if (c->out == LIFT_MOTOR_BRAKE && loss(c, link) != LIFT_RESULT_OK) {
+    if (c->phase != LIFT_PHASE_STOPPING) {
+        return;
+    }
+    if (c->pos.valid && standing_still(c) && since >= c->cfg.standstill_ms) {
+        finish_stop(c);
+        return;
+    }
+    if (c->out == LIFT_MOTOR_BRAKE) {
+        r = loss(c, link, &supervision);
+        if (r != LIFT_RESULT_OK) {
+            if (supervision) {
+                fault(c, LIFT_FAULT_LINK);
+            }
             c->out = LIFT_MOTOR_OFF;
-        }
-        if (c->pos.valid && since_edge >= c->cfg.standstill_ms && since >= c->cfg.standstill_ms) {
-            finish_stop(c);
-        } else if (since >= c->phase_timeout_ms) {
-            fault(c, LIFT_FAULT_STANDSTILL);
-            c->out = LIFT_MOTOR_OFF;
-            c->phase = LIFT_PHASE_IDLE;
             c->has_target = false;
+            c->home_pending = false;
+            publish_run(c, r);
         }
+    }
+    if (since >= c->phase_timeout_ms) {
+        fault(c, LIFT_FAULT_STANDSTILL);
+        c->out = LIFT_MOTOR_OFF;
+        c->phase = LIFT_PHASE_IDLE;
+        c->has_target = false;
+        publish_run(c, LIFT_RESULT_FAULT);
     }
 }
 
@@ -240,10 +309,13 @@ static uint8_t start(lift_core_t *c, const lift_link_view_t *link, const lift_cm
     if (c->phase != LIFT_PHASE_IDLE) {
         return LIFT_RESULT_BUSY;
     }
+    if (!move) {
+        drop_reference(c); /* an attempted homing invalidates the old reference, whatever follows */
+    }
     if (!c->cfg_ok) {
         return LIFT_RESULT_NOT_AVAILABLE;
     }
-    if (c->faults != 0u || c->sup.drive_fault) {
+    if (c->faults != 0u || c->sup.drive_fault || !c->sup.current_valid) {
         return LIFT_RESULT_FAULT;
     }
     if (!link->permit_valid) {
@@ -266,7 +338,7 @@ static uint8_t start(lift_core_t *c, const lift_link_view_t *link, const lift_cm
         if (!c->pos.valid) {
             return LIFT_RESULT_HOME_PRECONDITION;
         }
-        reserve = travel_timeout_ms(c, c->cfg.stroke_um) + travel_timeout_ms(c, c->cfg.backoff_um) + 2u * c->cfg.stop_timeout_ms;
+        reserve = travel_timeout_ms(c, c->cfg.stroke_um) + travel_timeout_ms(c, c->cfg.backoff_um) + c->cfg.stop_timeout_ms;
     }
     if (!vs_present(c)) {
         return LIFT_RESULT_NO_MOTOR_POWER;
@@ -275,7 +347,9 @@ static uint8_t start(lift_core_t *c, const lift_link_view_t *link, const lift_cm
         return LIFT_RESULT_NOT_AVAILABLE;
     }
 
-    c->run_seq = cmd->seq;
+    c->have_run = true;
+    c->run = *cmd;
+    c->run_open = true;
     c->run_generation = link->permit_generation;
     c->keepalive_ms = c->now_ms;
     c->has_target = false;
@@ -283,81 +357,82 @@ static uint8_t start(lift_core_t *c, const lift_link_view_t *link, const lift_cm
         c->target_um = target;
         enter(c, LIFT_PHASE_MOVE, target > p ? LIFT_MOTOR_UP : LIFT_MOTOR_DOWN, travel_timeout_ms(c, distance));
     } else {
-        c->homed = false;
         enter(c, LIFT_PHASE_HOME_DOWN, LIFT_MOTOR_DOWN, travel_timeout_ms(c, c->cfg.stroke_um));
     }
     return LIFT_RESULT_OK;
 }
 
-static void command(lift_core_t *c, const lift_link_view_t *link, const lift_cmd_t *cmd)
+static uint8_t execute(lift_core_t *c, const lift_link_view_t *link, const lift_cmd_t *cmd)
 {
-    switch (cmd->kind) {
-    case LIFT_CMD_REPEAT:
-        if (run_active(c->phase) && cmd->seq == c->run_seq) {
-            c->keepalive_ms = c->now_ms;
-        }
-        return;
-    case LIFT_CMD_CONFLICT:
-        c->last_seq = cmd->seq;
-        c->result = LIFT_RESULT_SEQ_CONFLICT;
-        return;
-    case LIFT_CMD_BASELINE:
-        c->last_seq = cmd->seq;
-        if (cmd->op == LIFT_OP_STOP) {
-            stop(c);
-            c->result = LIFT_RESULT_OK;
-        } else {
-            c->result = LIFT_RESULT_STALE_COMMAND;
-        }
-        return;
-    case LIFT_CMD_NEW:
-    default:
-        break;
-    }
-    c->last_seq = cmd->seq;
     switch (cmd->op) {
-    case LIFT_OP_STOP:
-        stop(c);
-        c->result = LIFT_RESULT_OK;
-        break;
     case LIFT_OP_CLEAR_FAULT:
         if (c->phase != LIFT_PHASE_IDLE) {
-            c->result = LIFT_RESULT_BUSY;
-        } else if (c->sup.drive_fault) {
-            c->result = LIFT_RESULT_CLEAR_REFUSED;
-        } else {
-            c->faults = 0u;
-            c->result = LIFT_RESULT_OK;
+            return LIFT_RESULT_BUSY;
         }
-        break;
+        if (c->sup.drive_fault || !c->sup.current_valid || !standing_still(c)) {
+            return LIFT_RESULT_CLEAR_REFUSED;
+        }
+        c->faults = 0u;
+        return LIFT_RESULT_OK;
     case LIFT_OP_MOVE_TO_STOP:
     case LIFT_OP_START_HOMING:
-        c->result = start(c, link, cmd);
-        break;
+        return start(c, link, cmd);
     default:
-        c->result = LIFT_RESULT_UNKNOWN_OP;
-        break;
+        return LIFT_RESULT_UNKNOWN_OP;
     }
 }
 
-void lift_core_init(lift_core_t *c, const lift_config_t *cfg, const lift_hw_t *hw, uint32_t now_ms)
+static void command(lift_core_t *c, const lift_link_view_t *link, const lift_cmd_t *cmd)
+{
+    if (cmd->op == LIFT_OP_STOP) {
+        stop(c);
+        c->have_frame = true;
+        c->frame = *cmd;
+        publish(c, cmd->seq, LIFT_RESULT_OK);
+        return;
+    }
+    if (!c->have_frame) {
+        c->have_frame = true;
+        c->frame = *cmd;
+        publish(c, cmd->seq, LIFT_RESULT_STALE_COMMAND);
+        return;
+    }
+    if (c->have_run && same_cmd(cmd, &c->run)) {
+        if (run_active(c->phase) || c->phase == LIFT_PHASE_STOPPING) {
+            c->keepalive_ms = c->now_ms; /* keep-alive of the accepted command only */
+        }
+        c->frame = *cmd;
+        return;
+    }
+    if (cmd->seq == c->frame.seq) {
+        if (!same_cmd(cmd, &c->frame)) {
+            publish(c, cmd->seq, LIFT_RESULT_SEQ_CONFLICT);
+        }
+        return;
+    }
+    c->frame = *cmd;
+    publish(c, cmd->seq, execute(c, link, cmd));
+}
+
+void lift_core_init(lift_core_t *c, const lift_config_t *cfg, const lift_hw_t *hw)
 {
     (void)memset(c, 0, sizeof(*c));
     c->cfg = *cfg;
-    c->cfg_ok = lift_config_valid(cfg);
+    c->cfg_ok = cfg->commissioned && lift_config_valid(cfg);
     c->hw = *hw;
-    c->now_ms = now_ms;
-    c->last_edge_ms = now_ms;
     c->phase = LIFT_PHASE_IDLE;
     c->out = LIFT_MOTOR_OFF;
     c->result = LIFT_RESULT_NONE;
-    lift_duty_init(&c->duty, cfg->duty_on_max_ms, cfg->duty_off_min_ms, now_ms);
+    lift_duty_init(&c->duty, cfg->duty_on_max_ms, cfg->duty_off_min_ms);
     c->hw.motor.ops->apply(c->hw.motor.ctx, LIFT_MOTOR_OFF);
 }
 
 void lift_core_step(lift_core_t *c, uint32_t now_ms, const lift_link_view_t *link, const lift_cmd_t *cmd)
 {
     c->now_ms = now_ms;
+    if (!c->stepped) {
+        c->last_edge_ms = now_ms;
+    }
     c->hw.position.ops->read(c->hw.position.ctx, &c->pos);
     c->hw.supply.ops->read(c->hw.supply.ctx, &c->sup);
     lift_duty_account(&c->duty, now_ms, c->out != LIFT_MOTOR_OFF);
@@ -377,7 +452,7 @@ void lift_core_status(const lift_core_t *c, lift_status_t *s)
     (void)memset(s, 0, sizeof(*s));
     s->homed = c->homed;
     s->position_um = c->homed ? position_um(c) : 0;
-    s->moving = driving(c->out) || (c->now_ms - c->last_edge_ms < c->cfg.standstill_ms);
+    s->moving = driving(c->out) || !standing_still(c);
     s->stop_id = 0xFFu;
     if (c->homed && c->phase == LIFT_PHASE_IDLE && !s->moving) {
         for (i = 0u; i < LIFT_STOP_COUNT; ++i) {
@@ -392,7 +467,7 @@ void lift_core_status(const lift_core_t *c, lift_status_t *s)
     s->motor_power = vs_present(c);
     s->faults = c->faults;
     s->drive_fault_live = c->sup.drive_fault;
-    s->duty_allows_start = lift_duty_allows(&c->duty, 1u);
+    s->duty_budget_left = lift_duty_allows(&c->duty, 1u);
     s->current_ma = c->sup.current_ma;
     s->last_seq = c->last_seq;
     s->cmd_result = c->result;

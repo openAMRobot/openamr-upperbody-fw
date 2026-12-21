@@ -13,7 +13,7 @@
 #include "oamr/ifx007t.h"
 #include "oamr/internal_cutoff.h"
 #include "oamr/lift_node.h"
-#include "oamr_lift_config.h"
+#include "../lift_core/lift_test_profile.h"
 
 #include <string.h>
 
@@ -43,6 +43,9 @@ static uint16_t pseq;
 static uint8_t cseq;
 static bool granting;
 static bool keeping;
+static uint8_t keep_op;
+static uint8_t keep_stop;
+static lift_config_t profile;
 
 static void port_inh(void *ctx, bool u, bool v, bool w)
 {
@@ -177,6 +180,8 @@ static void send_cmd(uint8_t seq, uint8_t op, uint8_t stop_id)
 
 static uint8_t command(uint8_t op, uint8_t stop_id)
 {
+    keep_op = op;
+    keep_stop = stop_id;
     send_cmd(++cseq, op, stop_id);
     keeping = true;
     return core.result;
@@ -190,7 +195,7 @@ static void pass(void)
         const uint8_t st = LIFT_NMT_OPERATIONAL;
         rx(0x701u, 1u, &st);
         if (keeping) {
-            send_cmd(cseq, node.cmd[1], node.cmd[2]);
+            send_cmd(cseq, keep_op, keep_stop);
         }
     }
     if (granting && now % 50u == 0u) {
@@ -224,7 +229,7 @@ static void run_until_idle(uint32_t max_ms)
     run(10u);
 }
 
-static void setup(double pos_um)
+static void setup_profile(double pos_um, const lift_config_t *cfg)
 {
     const ifx007t_port_t port = {port_inh, port_in, NULL};
     const ifx007t_sense_config_t sc = {read_raw, NULL, OAMR_LIFT_ADC_REF_MV, OAMR_LIFT_ADC_MAX, OAMR_LIFT_VS_RATIO_PPM,
@@ -252,8 +257,9 @@ static void setup(double pos_um)
     cseq = 0u;
     granting = false;
     keeping = false;
-    lift_core_init(&core, &oamr_lift_config, &hw, now);
-    lift_node_init(&node, &oamr_lift_node_config, &core, now);
+    lift_core_init(&core, cfg, &hw);
+    lift_node_init(&node, &oamr_lift_node_config, &core);
+    lift_node_step(&node, now, true);
     for (i = 0u; i < 541u; ++i) { /* duty rest after the reset; the Hall is sampled every second */
         now += 1000u;
         lift_node_step(&node, now, true);
@@ -268,6 +274,12 @@ static void setup(double pos_um)
     granting = true;
     run(200u);
     CHECK(node.permit.valid);
+}
+
+static void setup(double pos_um)
+{
+    profile = lift_test_profile();
+    setup_profile(pos_um, &profile);
 }
 
 static bool inh_low(void)
@@ -416,6 +428,22 @@ static void test_permit_withdraw_while_moving(void)
     CHECK(s.at_stop && s.stop_id == 1u);
 }
 
+static void test_shipped_profile_refuses_motion(void)
+{
+    /* M6: the shipped placeholder profile with a healthy column, link and grant: no HOME, no MOVE. */
+    uint32_t i;
+
+    setup_profile(100000.0, &oamr_lift_config);
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_NOT_AVAILABLE);
+    core.homed = true;
+    CHECK(command(LIFT_OP_MOVE_TO_STOP, 1u) == LIFT_RESULT_NOT_AVAILABLE);
+    for (i = 0u; i < 2000u; ++i) {
+        pass();
+        CHECK(inh_low() && !plant.pins.in_u && !plant.pins.in_v && !plant.pins.in_w);
+    }
+    CHECK(plant.pos_um == 100000.0);
+}
+
 int main(void)
 {
     RUN(test_bottom_start);
@@ -425,5 +453,6 @@ int main(void)
     RUN(test_lost_hall);
     RUN(test_lost_supply);
     RUN(test_permit_withdraw_while_moving);
+    RUN(test_shipped_profile_refuses_motion);
     return TEST_END();
 }

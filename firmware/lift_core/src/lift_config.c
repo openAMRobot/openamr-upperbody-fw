@@ -10,7 +10,7 @@ bool lift_config_valid(const lift_config_t *c)
     if (c == NULL || c->stroke_um <= 2u * c->end_margin_um || c->nm_per_count == 0u || c->stop_tol_um == 0u ||
         c->backoff_um == 0u || c->speed_min_um_s == 0u || c->standstill_ms == 0u ||
         c->stop_timeout_ms <= c->standstill_ms || c->keepalive_ms == 0u || c->wrong_dir_counts == 0u ||
-        c->duty_on_max_ms == 0u || c->duty_off_min_ms / 9u < c->duty_on_max_ms) {
+        c->duty_on_max_ms == 0u || c->duty_on_max_ms > LIFT_DUTY_ON_LIMIT_MS || c->duty_off_min_ms < LIFT_DUTY_OFF_LIMIT_MS) {
         return false;
     }
     for (i = 0u; i < LIFT_STOP_COUNT; ++i) {

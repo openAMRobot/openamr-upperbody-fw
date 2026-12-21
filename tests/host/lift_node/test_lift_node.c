@@ -5,7 +5,7 @@
 
 #include "../lift_core/fake_hw.h"
 #include "oamr/lift_node.h"
-#include "oamr_lift_config.h"
+#include "../lift_core/lift_test_profile.h"
 
 #include <string.h>
 
@@ -15,6 +15,9 @@ static lift_node_t node;
 static uint32_t now;
 static uint16_t pseq;
 static uint8_t cseq;
+static uint8_t last_op;
+static uint8_t last_stop;
+static lift_config_t profile;
 
 #define BOOT 0x1234u
 
@@ -68,6 +71,8 @@ static void cmd_frame(uint8_t seq, uint8_t op, uint8_t stop_id)
 
 static uint8_t cmd(uint8_t op, uint8_t stop_id)
 {
+    last_op = op;
+    last_stop = stop_id;
     cmd_frame(++cseq, op, stop_id);
     return core.result;
 }
@@ -88,7 +93,7 @@ static void traffic(uint32_t ms, bool granting, bool keepalive)
         if (now % 100u == 0u) {
             hb(LIFT_NMT_OPERATIONAL);
             if (keepalive) {
-                cmd_frame(cseq, node.cmd[1], node.cmd[2]);
+                cmd_frame(cseq, last_op, last_stop);
             }
         }
         if (granting && now % 50u == 0u) {
@@ -106,8 +111,10 @@ static void setup(void)
     now = 1000u;
     pseq = 100u;
     cseq = 0u;
-    lift_core_init(&core, &oamr_lift_config, &h, now);
-    lift_node_init(&node, &oamr_lift_node_config, &core, now);
+    profile = lift_test_profile();
+    lift_core_init(&core, &profile, &h);
+    lift_node_init(&node, &oamr_lift_node_config, &core);
+    step();
     for (i = 0u; i < 541u; ++i) { /* the duty rest after a reset */
         now += 1000u;
         step();
@@ -401,8 +408,10 @@ static void test_first_frame_after_reset_is_baseline(void)
     lift_hw_t h = fake_hw_bind(&hw);
 
     now = 0u;
-    lift_core_init(&core, &oamr_lift_config, &h, now);
-    lift_node_init(&node, &oamr_lift_node_config, &core, now);
+    profile = lift_test_profile();
+    lift_core_init(&core, &profile, &h);
+    lift_node_init(&node, &oamr_lift_node_config, &core);
+    step();
     now = 600000u;
     step();
     nmt(0x01u);
@@ -421,6 +430,204 @@ static void test_first_frame_after_reset_is_baseline(void)
     cmd_frame(43u, LIFT_OP_START_HOMING, 0u); /* the original content still refreshes after a conflict */
     traffic(250u, true, false);
     CHECK(driving());
+}
+
+
+/* ---- M4: accepted command over frames -------------------------------------------------------- */
+
+static void test_old_accepted_home_after_regrant(void)
+{
+    uint8_t a;
+
+    setup();
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    a = cseq;
+    CHECK(cmd(LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_BUSY);
+    now++;
+    permit(0u);
+    step();
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+    traffic(500u, false, false);
+    granted();
+    hw.ever[LIFT_MOTOR_DOWN] = false;
+    cmd_frame(a, LIFT_OP_START_HOMING, 0u);
+    traffic(300u, true, false);
+    cmd_frame(a, LIFT_OP_START_HOMING, 0u);
+    CHECK(!hw.ever[LIFT_MOTOR_DOWN]);
+    CHECK(core.phase == LIFT_PHASE_IDLE);
+}
+
+/* ---- M5: link losses that a later frame must not hide ---------------------------------------- */
+
+static void hb_deadline_case(uint32_t offset_ms, bool expect_running)
+{
+    uint32_t i;
+
+    setup();
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    hb(LIFT_NMT_OPERATIONAL); /* the last heartbeat: deadline +300 */
+    for (i = 1u; i < offset_ms; ++i) {
+        now++;
+        if (now % 50u == 0u) {
+            permit(1u);
+        }
+        if (now % 100u == 0u) {
+            cmd_frame(cseq, last_op, last_stop);
+        }
+        step();
+    }
+    now++;
+    hb(LIFT_NMT_OPERATIONAL); /* receive first, then the step */
+    step();
+    CHECK(driving() == expect_running);
+}
+
+static void test_heartbeat_deadline_receiver_order(void)
+{
+    hb_deadline_case(299u, true);
+    hb_deadline_case(300u, false);
+    CHECK((core.faults & LIFT_FAULT_LINK) != 0u);
+    hb_deadline_case(301u, false);
+}
+
+static void test_non_operational_heartbeat_in_one_pass(void)
+{
+    setup();
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    now++;
+    hb(LIFT_NMT_PRE_OPERATIONAL);
+    hb(LIFT_NMT_OPERATIONAL);
+    step();
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+}
+
+static void test_reset_communication_needs_fresh_heartbeat(void)
+{
+    setup();
+    hb(LIFT_NMT_OPERATIONAL);
+    nmt(0x82u);
+    nmt(0x01u);
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_LINK);
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+    hb(LIFT_NMT_OPERATIONAL);
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+}
+
+static void test_bus_loss_stops_run(void)
+{
+    setup();
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    traffic(20u, true, true);
+    now++;
+    lift_node_link_lost(&node); /* bus-off or receive overrun, before the queued frames */
+    hb(LIFT_NMT_OPERATIONAL);
+    permit(1u);
+    cmd_frame(cseq, last_op, last_stop);
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+    CHECK((core.faults & LIFT_FAULT_LINK) != 0u);
+    traffic(500u, true, true);
+    CHECK(!driving());
+}
+
+/* ---- NMT: only real changes withdraw --------------------------------------------------------- */
+
+static void test_repeated_nmt_start(void)
+{
+    setup();
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    nmt(0x01u); /* a retried START */
+    step();
+    CHECK(node.permit.valid && driving());
+    nmt(0x80u);
+    nmt(0x01u); /* a real leave and re-enter */
+    CHECK(!node.permit.valid);
+    step();
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+}
+
+/* ---- M7: status on three transmit slots ------------------------------------------------------- */
+
+static unsigned slots_free;
+static unsigned n_tpdo1;
+static unsigned n_tpdo2;
+static lift_frame_t last_tpdo1;
+static lift_frame_t last_tpdo2;
+
+static bool three_slots(void *ctx, const lift_frame_t *f, bool priority)
+{
+    (void)ctx;
+    if (slots_free == 0u || (!priority && slots_free <= 1u)) {
+        return false; /* the tracker keeps the last slot for the heartbeat */
+    }
+    slots_free--;
+    if (f->id == 0x190u) {
+        n_tpdo1++;
+        last_tpdo1 = *f;
+    } else if (f->id == 0x290u) {
+        n_tpdo2++;
+        last_tpdo2 = *f;
+    }
+    return true;
+}
+
+static void test_tpdo2_on_three_slots(void)
+{
+    uint32_t i;
+
+    setup();
+    granted();
+    n_tpdo1 = n_tpdo2 = 0u;
+    for (i = 0u; i < 1000u; ++i) {
+        now++;
+        if (now % 50u == 0u) {
+            permit(1u);
+        }
+        if (now % 100u == 0u) {
+            hb(LIFT_NMT_OPERATIONAL);
+        }
+        step();
+        slots_free = 3u; /* the previous pass's frames have gone out */
+        lift_node_tx(&node, now, three_slots, NULL);
+    }
+    CHECK(n_tpdo1 >= 9u);
+    CHECK(n_tpdo2 == n_tpdo1); /* every status has its diagnostic frame, none repeated */
+    CHECK(last_tpdo2.data[0] == LIFT_DIAG_LAYOUT);
+    CHECK((last_tpdo2.data[6] & 0x18u) == 0x18u); /* permit valid, link ok */
+    CHECK((last_tpdo1.data[1] & 0x18u) == 0u);    /* no phantom end-switch bits */
+    CHECK(last_tpdo1.data[2] == 0xFFu && last_tpdo1.data[3] == 0xFFu && (last_tpdo1.data[1] & 0x80u) != 0u);
+
+    /* a latched fault on both frames */
+    hw.sup.drive_fault = true;
+    step();
+    hw.sup.drive_fault = false;
+    for (i = 0u; i < 20u; ++i) {
+        now++;
+        step();
+        slots_free = 3u;
+        lift_node_tx(&node, now, three_slots, NULL);
+    }
+    CHECK((last_tpdo1.data[1] & 0x20u) != 0u && last_tpdo1.data[0] == LIFT_STATE_FAULT);
+    CHECK(last_tpdo2.data[1] == LIFT_FAULT_DRIVE);
+
+    /* a named stop: homed, standing at stop 1 */
+    core.faults = 0u;
+    core.homed = true;
+    core.home_count = hw.pos.count - (int32_t)(175000u * 1000u / 209200u);
+    for (i = 0u; i < 300u; ++i) {
+        now++;
+        step();
+        slots_free = 3u;
+        lift_node_tx(&node, now, three_slots, NULL);
+    }
+    CHECK(last_tpdo1.data[0] == LIFT_STATE_IDLE);
+    CHECK((last_tpdo1.data[1] & 0x03u) == 0x03u && last_tpdo1.data[4] == 1u);
+    CHECK((last_tpdo1.data[2] | (last_tpdo1.data[3] << 8)) >= 1740 && (last_tpdo1.data[2] | (last_tpdo1.data[3] << 8)) <= 1760);
 }
 
 /* ---- transmitted frames ---------------------------------------------------------------------- */
@@ -443,8 +650,9 @@ static void test_tx_frames(void)
     lift_hw_t h = fake_hw_bind(&hw);
 
     now = 0u;
-    lift_core_init(&core, &oamr_lift_config, &h, now);
-    lift_node_init(&node, &oamr_lift_node_config, &core, now);
+    profile = lift_test_profile();
+    lift_core_init(&core, &profile, &h);
+    lift_node_init(&node, &oamr_lift_node_config, &core);
     step();
     n_sent = 0u;
     lift_node_tx(&node, now, capture, NULL);
@@ -467,14 +675,16 @@ static void test_tx_frames(void)
     CHECK(n_sent == 2u);
     CHECK(sent[0].id == 0x190u && sent[0].dlc == 8u);
     CHECK(sent[0].data[0] == LIFT_STATE_UNHOMED);
-    CHECK(sent[0].data[1] == (0x10u | 0x40u | 0x80u)); /* link ok, motor power, recovery required */
+    CHECK(sent[0].data[1] == (0x40u | 0x80u)); /* motor power, recovery required; no end-switch bits */
     CHECK(sent[0].data[2] == 0xFFu && sent[0].data[3] == 0xFFu);
     CHECK(sent[0].data[4] == 0xFFu);
     CHECK(sent[0].data[6] == LIFT_RESULT_NONE);
     CHECK(sent[0].data[7] == 0u);
     CHECK(sent[1].id == 0x290u && sent[1].dlc == 8u);
+    CHECK(sent[1].data[0] == LIFT_DIAG_LAYOUT);
     CHECK((sent[1].data[6] & 0x02u) != 0u); /* clock ok */
     CHECK((sent[1].data[6] & 0x04u) == 0u); /* duty rest after reset */
+    CHECK((sent[1].data[6] & 0x10u) != 0u); /* link ok */
     n_sent = 0u;
     now += 50u;
     lift_node_tx(&node, now, capture, NULL);
@@ -511,5 +721,12 @@ int main(void)
     RUN(test_nmt_stop_and_reset);
     RUN(test_first_frame_after_reset_is_baseline);
     RUN(test_tx_frames);
+    RUN(test_old_accepted_home_after_regrant);
+    RUN(test_heartbeat_deadline_receiver_order);
+    RUN(test_non_operational_heartbeat_in_one_pass);
+    RUN(test_reset_communication_needs_fresh_heartbeat);
+    RUN(test_bus_loss_stops_run);
+    RUN(test_repeated_nmt_start);
+    RUN(test_tpdo2_on_three_slots);
     return TEST_END();
 }

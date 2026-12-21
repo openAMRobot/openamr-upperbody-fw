@@ -5,10 +5,15 @@
 /*
  * CTL-017 on NUCLEO-G491RE with the IFX007T shield and the DOLD/B&S Hexalift V4 (HM240G FF24).
  * Every number is named with its source. "bench" = to be measured and set before powered motion;
- * the value here is a conservative placeholder.
+ * the value here is a placeholder.
+ *
+ * NOT COMMISSIONED: .commissioned is false, so this image refuses HOME and MOVE (result 13). A
+ * commissioned profile is a reviewed change of this file with every "bench" value measured and
+ * .commissioned = true; it needs the two lane-H approvals.
  *
  * Sources:
- *   [M19] measurement of 19 Dec 2026: stroke 350 mm, pin 1 positive relative to pin 8 = up
+ *   [M19] measurement of 19 Dec 2026: pin 1 positive relative to pin 8 = up; stroke as documented
+ *         for the HM240G350530 column, 350 mm
  *   [DS]  B&S Hexalift data sheet SF00013EN-07: 0.2092 mm per Hall signal, 24 V, 7 A max, S3 10 %
  *   [D3]  lift decision D3: stop tolerance +/-2 mm; OD-2: 5 mm end margins
  *   [C15] permit contract, 15 Dec 2026: 200 ms; OD section 2 / D15: heartbeat 100 ms produced, 300 ms consumed
@@ -19,14 +24,16 @@
 #include "oamr/lift_config.h"
 #include "oamr/lift_node.h"
 
-/* Named heights relative to the lower cut-off. L1000 / L1175 / L1350 do not fit the measured 350 mm
- * stroke with both 5 mm margins (340 mm between the outer stops at most); these three positions are
- * a PROPOSAL pending Evans's approval. */
+/* Prototype target centres relative to the lower cut-off. The documented stroke is 350 mm
+ * (HM240G350530); the 5 mm margins keep normal stops off the internal end switches, so the named
+ * shoulder heights L1000 / L1175 / L1350 map to about 1005 / 1175 / 1345 mm until the mechanical
+ * measurements (shoulder datum, braking, repeatability). Owner and mechanical decision. */
 #define OAMR_LIFT_STOP_L1000_UM 5000u
 #define OAMR_LIFT_STOP_L1175_UM 175000u
 #define OAMR_LIFT_STOP_L1350_UM 345000u
 
 static const lift_config_t oamr_lift_config = {
+    .commissioned = false,          /* bench values not measured: no HOME, no MOVE */
     .stroke_um = 350000u,           /* [M19] */
     .end_margin_um = 5000u,         /* [D3] OD-2 */
     .nm_per_count = 209200u,        /* [DS] one count per Hall signal (encoder x4); bench: 1673 counts over the stroke */

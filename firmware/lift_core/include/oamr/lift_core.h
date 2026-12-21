@@ -8,26 +8,32 @@
  *
  * One step (lift_core_step):
  *   1. sample position and supply (before anything is decided);
- *   2. account the duty of the output applied since the last step;
- *   3. apply what the samples show: an invalid position sensor or a Hall edge while the drive is
- *      off (idle) drops the reference; a live driver fault latches DRIVE;
- *   4. supervise the active run against its deadlines as they stood before this step;
+ *   2. account the duty of the output applied since the last step (the first step is the time origin);
+ *   3. apply what the samples show: an invalid position sensor, or any Hall edge while the applied
+ *      output was OFF, drops the reference; a live driver fault latches DRIVE;
+ *   4. supervise the active run and an energized stop against their deadlines as they stood before
+ *      this step;
  *   5. handle the command, if any;
  *   6. apply the output.
  *
  * Rules:
- *   - every fault is latched, drops the reference and drives OFF; CLEAR_FAULT clears the latch only
- *     when the live driver fault is gone and never restores the reference;
- *   - MOVE_TO_STOP needs a valid reference (homed); only START_HOMING runs without one;
- *   - an active run (move or homing) needs, every step: a valid permit of the generation it was
- *     accepted under, the link, the clock, a command repeat within keepalive_ms, the switched driver
- *     supply and duty budget. A loss drives OFF and discards the run; nothing restarts it, only a
- *     new command under a valid permit;
- *   - STOP is never refused and brakes a healthy run; a loss while braking drives OFF;
- *   - homing drives down until the end stop reports REACHED, waits for standstill, then drives up
- *     and must see backoff_um of upward Hall travel (the circuit conducts, so the cut-off was the end
- *     switch and not an open lead). Only then is the cut-off point the reference (0). A refused,
- *     aborted or failed homing leaves the lift unhomed;
+ *   - every fault is latched, drives OFF and drops the reference; CLEAR_FAULT clears the latch only
+ *     when nothing moves and the driver fault is gone (a readable IS sample), and never restores it;
+ *   - MOVE_TO_STOP needs a homed lift; START_HOMING drops the reference unless it is refused BUSY;
+ *   - every motion needs a commissioned, valid profile and a valid current sample before it energizes;
+ *   - an active run, and every energized stop, needs every step: no fault, the clock, a valid permit
+ *     of the generation the run was accepted under, the link, a command frame within keepalive_ms,
+ *     the switched driver supply and duty budget. A loss drives OFF, discards the target or home
+ *     candidate and publishes the loss once as the run's result; a link or keep-alive loss also
+ *     latches LINK (F07). Nothing restarts a run: only a new command under a valid permit does;
+ *   - commands: STOP always acts. The first frame after init is a baseline (14). A frame equal to the
+ *     accepted command (seq, op, stop) only keeps that run alive and never starts it again. A frame
+ *     with the sequence of the last frame is a duplicate (ignored) or a conflict (10). Anything else
+ *     is a new command;
+ *   - homing drives down until the end stop reports REACHED (at most the stroke in counts), waits
+ *     for standstill with the drive off, drives up and must see backoff_um of upward Hall travel with
+ *     conducting current. The reference is committed only when the final brake has reached standstill.
+ *     A refused, aborted or failed homing leaves the lift unhomed;
  *   - after init (a reset) the lift is unhomed, no run is active, and the duty waits a full rest.
  */
 #include "oamr/lift_config.h"
@@ -85,10 +91,11 @@ enum {
     LIFT_FAULT_HALL = 1u << 0,        /* position sensor invalid while driven, or travel against the drive */
     LIFT_FAULT_STALL = 1u << 1,       /* current flows, no Hall edges (jam or Hall failure) */
     LIFT_FAULT_OVERCURRENT = 1u << 2, /* current above the jam limit */
-    LIFT_FAULT_TIMEOUT = 1u << 3,     /* travel took longer than its timeout */
-    LIFT_FAULT_STANDSTILL = 1u << 4,  /* no standstill after the drive went off */
+    LIFT_FAULT_TRAVEL = 1u << 3,      /* travel longer than its timeout, or homing further than the stroke */
+    LIFT_FAULT_STANDSTILL = 1u << 4,  /* no standstill after the drive went off, or motion in the homing pause */
     LIFT_FAULT_CUTOFF = 1u << 5,      /* motor circuit open where it must conduct (a move, the homing back-off) */
-    LIFT_FAULT_DRIVE = 1u << 6        /* the driver reported a fault, or the current could not be read while driven */
+    LIFT_FAULT_DRIVE = 1u << 6,       /* the driver reported a fault, or the current could not be read while driven */
+    LIFT_FAULT_LINK = 1u << 7         /* F07: link or command keep-alive lost while energized */
 };
 
 /* Wire states (TPDO1 byte 0). */
@@ -119,15 +126,8 @@ typedef struct {
     uint32_t permit_generation;  /* +1 on every grant after a loss */
 } lift_link_view_t;
 
-typedef enum {
-    LIFT_CMD_NEW = 0,  /* a sequence number not seen before */
-    LIFT_CMD_REPEAT,   /* the same sequence and content as the last frame: keep-alive only */
-    LIFT_CMD_CONFLICT, /* the same sequence with different content */
-    LIFT_CMD_BASELINE  /* the first frame after a reset: never starts motion */
-} lift_cmd_kind_t;
-
+/* One LiftCommand frame. */
 typedef struct {
-    lift_cmd_kind_t kind;
     uint8_t seq;
     uint8_t op;
     uint8_t stop_id;
@@ -143,7 +143,7 @@ typedef struct {
     bool motor_power;
     uint16_t faults;
     bool drive_fault_live;
-    bool duty_allows_start;
+    bool duty_budget_left; /* some energized time is left in this cycle (not the reserve of a given run) */
     uint32_t current_ma;
     uint8_t last_seq;
     uint8_t cmd_result;
@@ -167,25 +167,32 @@ typedef struct {
     lift_phase_t phase;
     lift_motor_cmd_t out;
     bool homed;
+    bool home_pending; /* back-off verified, committed at standstill */
     int32_t home_count;
     int32_t cutoff_count;
     uint16_t faults;
-    /* the active run */
-    uint8_t run_seq;
+    /* the accepted command and its run */
+    bool have_run;
+    lift_cmd_t run;
+    bool run_open; /* its result is not published yet */
     uint32_t run_generation;
     uint32_t keepalive_ms;
     uint32_t phase_start_ms;
     uint32_t phase_timeout_ms;
     int32_t phase_start_count;
+    int32_t phase_best_travel;
     bool has_target;
     int32_t target_um;
-    /* the last command */
+    /* the last frame received, and the published result */
+    bool have_frame;
+    lift_cmd_t frame;
     uint8_t last_seq;
     uint8_t result;
 } lift_core_t;
 
-/* cfg is copied; an invalid configuration refuses every motion command with NOT_AVAILABLE. */
-void lift_core_init(lift_core_t *c, const lift_config_t *cfg, const lift_hw_t *hw, uint32_t now_ms);
+/* cfg is copied. An invalid or uncommissioned configuration refuses HOME and MOVE with NOT_AVAILABLE.
+ * Time starts at the first step. */
+void lift_core_init(lift_core_t *c, const lift_config_t *cfg, const lift_hw_t *hw);
 
 /* One step at now_ms. cmd is NULL when no command was received. */
 void lift_core_step(lift_core_t *c, uint32_t now_ms, const lift_link_view_t *link, const lift_cmd_t *cmd);
