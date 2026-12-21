@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: MIT */
+#include "board.h"
+#include "board_pins.h"
+
+/* Runs from the reset handler before .data and .bss exist: registers and the stack only. */
+
+static void pin_low_output(GPIO_TypeDef *port, uint32_t pin)
+{
+    port->BSRR = 1u << (pin + 16u);                       /* output level low first */
+    port->OTYPER &= ~(1u << pin);                         /* push-pull */
+    port->PUPDR &= ~(3u << (pin * 2u));                   /* no pull (PB4 loses its NJTRST pull-up) */
+    port->MODER = (port->MODER & ~(3u << (pin * 2u))) | (1u << (pin * 2u)); /* output */
+}
+
+static void pin_analog(GPIO_TypeDef *port, uint32_t pin)
+{
+    port->PUPDR &= ~(3u << (pin * 2u));
+    port->MODER |= 3u << (pin * 2u);
+}
+
+void board_bridge_off(void)
+{
+    BOARD_INH_U_PORT->BSRR = 1u << (BOARD_INH_U_PIN + 16u);
+    BOARD_INH_V_PORT->BSRR = 1u << (BOARD_INH_V_PIN + 16u);
+    BOARD_INH_W_PORT->BSRR = 1u << (BOARD_INH_W_PIN + 16u);
+    BOARD_IN_U_PORT->BSRR = 1u << (BOARD_IN_U_PIN + 16u);
+    BOARD_IN_V_PORT->BSRR = 1u << (BOARD_IN_V_PIN + 16u);
+    BOARD_IN_W_PORT->BSRR = 1u << (BOARD_IN_W_PIN + 16u);
+}
+
+void SystemInit(void)
+{
+    RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOBEN | RCC_AHB2ENR_GPIOCEN;
+    (void)RCC->AHB2ENR;
+
+    /* INH first, then IN: no half-bridge is enabled while its input is undefined. */
+    pin_low_output(BOARD_INH_U_PORT, BOARD_INH_U_PIN);
+    pin_low_output(BOARD_INH_V_PORT, BOARD_INH_V_PIN);
+    pin_low_output(BOARD_INH_W_PORT, BOARD_INH_W_PIN);
+    pin_low_output(BOARD_IN_U_PORT, BOARD_IN_U_PIN);
+    pin_low_output(BOARD_IN_V_PORT, BOARD_IN_V_PIN);
+    pin_low_output(BOARD_IN_W_PORT, BOARD_IN_W_PIN);
+
+    pin_analog(GPIOB, 9u);
+    pin_analog(GPIOA, 15u);
+
+    /* The UCPD1 dead-battery Rd on PB4/PB6 depends on PA9/PA10; RM0440 recommends disabling it. */
+    RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
+    (void)RCC->APB1ENR1;
+    PWR->CR3 |= PWR_CR3_UCPD_DBDIS;
+
+    SCB->CPACR |= (3u << 20) | (3u << 22); /* FPU full access */
+}
