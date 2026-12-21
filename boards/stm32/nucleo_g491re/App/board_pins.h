@@ -3,7 +3,7 @@
 #define BOARD_PINS_H
 
 /*
- * NUCLEO-G491RE + DFR0224 terminal shield + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
+ * NUCLEO-G491RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
  * section 3). Hall pins: the candidate pair of the FW10 review (TIM20, the G491 has no TIM5), checked
  * against ST open pin data STM32G491R(C-E)Tx / GPIO STM32G49x_gpio_v1_0.
  *
@@ -14,8 +14,9 @@
  *   INH U      D6       PB10   GPIO
  *   INH V      D5       PB4    GPIO (NJTRST pull-up at reset: 4.7 kOhm pull-down fitted)
  *   INH W      D3       PB3    GPIO, always low (JTDO/SWO lost; SWD stays)
- *   Hall 1     -        PB2    TIM20_CH1 AF3 (CN10-22), internal pull-up
- *   Hall 2     -        PC2    TIM20_CH2 AF6 (CN7-35), internal pull-up
+ *   Hall 1     -        PB2    TIM20_CH1 AF3 (CN10-22), no internal pull, TT_a: not 5 V tolerant
+ *   Hall 2     -        PC2    TIM20_CH2 AF6 (CN7-35), no internal pull, FT_a
+ *              (open-collector Hall outputs assumed, external pull-ups to 3.3 V)
  *   VS         A0       PA0    ADC1_IN1, shield divider
  *   IS         A4       PC1    ADC1_IN7 (shipped solder bridges: A4 on PC1, not PB9)
  *   CAN RX/TX  -        PA11/PA12  FDCAN1 AF9 (H723 FDCAN3 <-> G491 FDCAN1)

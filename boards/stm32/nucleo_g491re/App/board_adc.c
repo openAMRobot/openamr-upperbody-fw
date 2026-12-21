@@ -38,6 +38,9 @@ bool board_adc_init(void)
     if (!wait_flag(&ADC1->CR, ADC_CR_ADCAL, false)) {
         return false;
     }
+    for (n = 0u; n < 64u; ++n) { /* at least 4 ADC clocks between ADCAL = 0 and ADEN = 1 (RM0440 21.4.9) */
+        __NOP();
+    }
     ADC1->SMPR1 = (4u << ADC_SMPR1_SMP1_Pos) | (4u << ADC_SMPR1_SMP7_Pos);
     ADC1->ISR = ADC_ISR_ADRDY;
     ADC1->CR |= ADC_CR_ADEN;

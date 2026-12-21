@@ -2,15 +2,20 @@
 #include "board.h"
 #include "board_pins.h"
 
-/* TIM20 in encoder mode 3 (both edges of both channels), 16 bit. The G491 has no TIM5. */
+/*
+ * TIM20 in encoder mode 3 (both edges of both channels), 16 bit. The G491 has no TIM5.
+ * No internal pulls. PB2 is TT_a (3.6 V class, DS13122), NOT 5 V tolerant; PC2 is FT_a. The Hall
+ * outputs are assumed open collector (to be verified on the unit, disconnected from the MCU) and
+ * need external pull-ups to 3.3 V; a driven 5 V output must not reach PB2.
+ */
 
-static void pin_af_pullup(GPIO_TypeDef *port, uint32_t pin, uint32_t af)
+static void pin_af(GPIO_TypeDef *port, uint32_t pin, uint32_t af)
 {
     volatile uint32_t *afr = &port->AFR[pin / 8u];
     const uint32_t shift = (pin % 8u) * 4u;
 
     *afr = (*afr & ~(0xFu << shift)) | (af << shift);
-    port->PUPDR = (port->PUPDR & ~(3u << (pin * 2u))) | (1u << (pin * 2u));
+    port->PUPDR &= ~(3u << (pin * 2u));
     port->MODER = (port->MODER & ~(3u << (pin * 2u))) | (2u << (pin * 2u));
 }
 
@@ -18,8 +23,8 @@ void board_hall_init(void)
 {
     RCC->APB2ENR |= RCC_APB2ENR_TIM20EN;
     (void)RCC->APB2ENR;
-    pin_af_pullup(BOARD_HALL1_PORT, BOARD_HALL1_PIN, BOARD_HALL1_AF);
-    pin_af_pullup(BOARD_HALL2_PORT, BOARD_HALL2_PIN, BOARD_HALL2_AF);
+    pin_af(BOARD_HALL1_PORT, BOARD_HALL1_PIN, BOARD_HALL1_AF);
+    pin_af(BOARD_HALL2_PORT, BOARD_HALL2_PIN, BOARD_HALL2_AF);
 
     TIM20->CR1 = TIM_CR1_CKD_1; /* fDTS = 170 / 4 MHz */
     TIM20->ARR = 0xFFFFu;
@@ -39,8 +44,9 @@ uint16_t board_hall_counter(void *ctx)
 
 bool board_hall_supply_ok(void *ctx)
 {
-    /* The solderless build has no sense of the Hall +5 V (Alex, 20 Dec, section 3). A lost supply
-     * shows as no edges while current flows (STALL) or as an edge while idle (reference dropped). */
+    /* The solderless build has no sense of the Hall +5 V (Alex, 20 Dec, section 3), so this is not a
+     * measured rail health. A lost supply at rest without an edge is invisible; while driven, a frozen
+     * Hall with current flowing is STALL after the silence time. */
     (void)ctx;
     return true;
 }
