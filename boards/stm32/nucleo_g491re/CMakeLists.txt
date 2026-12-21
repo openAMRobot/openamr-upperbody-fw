@@ -38,7 +38,7 @@ target_compile_definitions(ctl017_g491.elf PRIVATE STM32G491xx OAMR_LIFT_END_STO
 target_compile_options(ctl017_g491.elf PRIVATE ${CPU} -Os -g -ffunction-sections -fdata-sections
     $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror -Wshadow -Wstrict-prototypes>)
 target_link_options(ctl017_g491.elf PRIVATE ${CPU} -T${CMAKE_CURRENT_SOURCE_DIR}/stm32g491re_flash.ld
-    -Wl,--gc-sections -Wl,-Map=ctl017_g491.map --specs=nano.specs --specs=nosys.specs)
+    -nostartfiles -Wl,--gc-sections -Wl,-Map=ctl017_g491.map --specs=nano.specs --specs=nosys.specs)
 
 add_custom_command(TARGET ctl017_g491.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O ihex ctl017_g491.elf ctl017_g491.hex

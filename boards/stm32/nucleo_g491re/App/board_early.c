@@ -28,6 +28,13 @@ void board_bridge_off(void)
     BOARD_IN_W_PORT->BSRR = 1u << (BOARD_IN_W_PIN + 16u);
 }
 
+/* The image links without the C start files (no crt0: the ST reset handler is the entry and there is
+ * no exit). __libc_init_array still calls _init; there is nothing to run. */
+void _init(void);
+void _init(void)
+{
+}
+
 void SystemInit(void)
 {
     RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOBEN | RCC_AHB2ENR_GPIOCEN;
