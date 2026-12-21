@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # CTL-017 image for NUCLEO-G491RE. CMSIS only (no HAL); run fetch_cmsis.sh first.
-#   cmake -S boards/stm32/nucleo_g491re -B build/g491 -DCMAKE_TOOLCHAIN_FILE=boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake
+#   cmake -S boards/stm32/nucleo_g491re -B build/g491 -DCMAKE_TOOLCHAIN_FILE=$PWD/boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake
 cmake_minimum_required(VERSION 3.16)
 project(ctl017_g491 LANGUAGES C ASM)
 

@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           boards/stm32/nucleo_g491re/fetch_cmsis.sh
           cmake -S boards/stm32/nucleo_g491re -B build/g491 -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
-            -DCMAKE_TOOLCHAIN_FILE=boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake"
           cmake --build build/g491 2>&1 | tee build/g491.log
           if grep -E ': warning:' build/g491.log; then echo "::error::warnings in the G491 build"; exit 1; fi
           { echo '```'; arm-none-eabi-size build/g491/ctl017_g491.elf; sha256sum build/g491/ctl017_g491.hex; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
