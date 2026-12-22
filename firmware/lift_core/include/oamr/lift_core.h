@@ -26,13 +26,16 @@
  *     the switched driver supply and duty budget. A loss drives OFF, discards the target or home
  *     candidate and publishes the loss once as the run's result; a link or keep-alive loss also
  *     latches LINK (F07). Nothing restarts a run: only a new command under a valid permit does;
- *   - commands: STOP always acts. The first frame after init is a baseline (14). A frame equal to the
- *     accepted command (seq, op, stop) only keeps that run alive and never starts it again. A frame
- *     with the sequence of the last frame is a duplicate (ignored) or a conflict (10). Anything else
- *     is a new command;
+ *   - commands: STOP always acts. The first frame after init is a baseline (14). While a run is
+ *     active or stopping, a frame equal to its command (seq, op, stop) only keeps it alive. A frame
+ *     with the sequence of the last frame is a duplicate (ignored) or a conflict (10). A sequence
+ *     1..127 ahead of the last frame (modulo 256) is a new command; one behind it is stale (14), so
+ *     an earlier command never runs again after a later one;
  *   - homing drives down until the end stop reports REACHED (at most the stroke in counts), waits
  *     for standstill with the drive off, drives up and must see backoff_um of upward Hall travel with
- *     conducting current. The reference is committed only when the final brake has reached standstill.
+ *     conducting current, and at most backoff_um + wrong_dir_counts. The reference is committed only
+ *     when the final brake has reached standstill with no loss on that sample. Standstill always
+ *     means a quiet interval of valid Hall samples.
  *     A refused, aborted or failed homing leaves the lift unhomed;
  *   - after init (a reset) the lift is unhomed, no run is active, and the duty waits a full rest.
  */

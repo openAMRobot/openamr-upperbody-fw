@@ -19,6 +19,14 @@ static bool same_cmd(const lift_cmd_t *a, const lift_cmd_t *b)
     return a->seq == b->seq && a->op == b->op && a->stop_id == b->stop_id;
 }
 
+/* A sequence ahead of the last frame by 1..127 (modulo 256) is new; 128..255 behind is stale. */
+static bool seq_forward(uint8_t seq, uint8_t last)
+{
+    const uint8_t d = (uint8_t)(seq - last);
+
+    return d != 0u && d < 0x80u;
+}
+
 static int32_t position_um(const lift_core_t *c)
 {
     return (int32_t)(((int64_t)c->count - c->home_count) * (int64_t)c->cfg.nm_per_count / 1000);
@@ -129,7 +137,7 @@ static void finish_stop(lift_core_t *c)
 
 static void sense(lift_core_t *c)
 {
-    if (c->sup.drive_fault || (driving(c->out) && !c->sup.current_valid)) {
+    if (c->sup.drive_fault || (c->out != LIFT_MOTOR_OFF && !c->sup.current_valid)) {
         fault(c, LIFT_FAULT_DRIVE);
     }
     if (!c->pos.valid) {
@@ -138,6 +146,7 @@ static void sense(lift_core_t *c)
         }
         drop_reference(c);
         c->have_count = false;
+        c->last_edge_ms = c->now_ms; /* standstill needs a quiet interval of valid samples */
         return;
     }
     if (c->have_count && c->pos.count != c->count) {
@@ -231,6 +240,11 @@ static void run_drive(lift_core_t *c)
             c->has_target = true;
         }
     } else if (c->phase == LIFT_PHASE_HOME_UP && travel >= um_to_counts(c, c->cfg.backoff_um)) {
+        if (travel > um_to_counts(c, c->cfg.backoff_um) + (int32_t)c->cfg.wrong_dir_counts) {
+            fault(c, LIFT_FAULT_TRAVEL); /* a step far beyond the back-off: not a measured distance */
+            abort_run(c, LIFT_RESULT_FAULT);
+            return;
+        }
         if (!c->hw.end_stop.ops->conducted(c->hw.end_stop.ctx)) {
             fault(c, LIFT_FAULT_CUTOFF); /* Hall travel without current: not proof of a closed circuit */
             abort_run(c, LIFT_RESULT_FAULT);
@@ -246,6 +260,7 @@ static void supervise(lift_core_t *c, const lift_link_view_t *link)
 {
     const uint32_t since = c->now_ms - c->phase_start_ms;
     bool supervision;
+    bool still;
     uint8_t r;
 
     if (run_active(c->phase)) {
@@ -260,6 +275,11 @@ static void supervise(lift_core_t *c, const lift_link_view_t *link)
         if (c->phase != LIFT_PHASE_HOME_PAUSE) {
             run_drive(c);
         } else if (standing_still(c) && since >= c->cfg.standstill_ms) {
+            if (!c->sup.current_valid) {
+                fault(c, LIFT_FAULT_DRIVE);
+                abort_run(c, LIFT_RESULT_FAULT);
+                return;
+            }
             enter(c, LIFT_PHASE_HOME_UP, LIFT_MOTOR_UP, travel_timeout_ms(c, c->cfg.backoff_um));
         } else if (since >= c->phase_timeout_ms) {
             fault(c, LIFT_FAULT_STANDSTILL);
@@ -270,13 +290,12 @@ static void supervise(lift_core_t *c, const lift_link_view_t *link)
     if (c->phase != LIFT_PHASE_STOPPING) {
         return;
     }
-    if (c->pos.valid && standing_still(c) && since >= c->cfg.standstill_ms) {
-        finish_stop(c);
-        return;
-    }
+    still = c->pos.valid && standing_still(c) && since >= c->cfg.standstill_ms;
     if (c->out == LIFT_MOTOR_BRAKE) {
         r = loss(c, link, &supervision);
-        if (r != LIFT_RESULT_OK) {
+        /* A loss wins over completion when the stop would commit a home or an arrival; a plain STOP
+         * that reaches standstill completes. */
+        if (r != LIFT_RESULT_OK && (!still || c->has_target || c->home_pending)) {
             if (supervision) {
                 fault(c, LIFT_FAULT_LINK);
             }
@@ -285,6 +304,10 @@ static void supervise(lift_core_t *c, const lift_link_view_t *link)
             c->home_pending = false;
             publish_run(c, r);
         }
+    }
+    if (still) {
+        finish_stop(c);
+        return;
     }
     if (since >= c->phase_timeout_ms) {
         fault(c, LIFT_FAULT_STANDSTILL);
@@ -386,8 +409,10 @@ static void command(lift_core_t *c, const lift_link_view_t *link, const lift_cmd
 {
     if (cmd->op == LIFT_OP_STOP) {
         stop(c);
-        c->have_frame = true;
-        c->frame = *cmd;
+        if (!c->have_frame || seq_forward(cmd->seq, c->frame.seq)) {
+            c->have_frame = true;
+            c->frame = *cmd;
+        }
         publish(c, cmd->seq, LIFT_RESULT_OK);
         return;
     }
@@ -397,17 +422,18 @@ static void command(lift_core_t *c, const lift_link_view_t *link, const lift_cmd
         publish(c, cmd->seq, LIFT_RESULT_STALE_COMMAND);
         return;
     }
-    if (c->have_run && same_cmd(cmd, &c->run)) {
-        if (run_active(c->phase) || c->phase == LIFT_PHASE_STOPPING) {
-            c->keepalive_ms = c->now_ms; /* keep-alive of the accepted command only */
-        }
-        c->frame = *cmd;
+    if (c->have_run && same_cmd(cmd, &c->run) && (run_active(c->phase) || c->phase == LIFT_PHASE_STOPPING)) {
+        c->keepalive_ms = c->now_ms; /* keep-alive of the running command only */
         return;
     }
     if (cmd->seq == c->frame.seq) {
         if (!same_cmd(cmd, &c->frame)) {
             publish(c, cmd->seq, LIFT_RESULT_SEQ_CONFLICT);
         }
+        return;
+    }
+    if (!seq_forward(cmd->seq, c->frame.seq)) {
+        publish(c, cmd->seq, LIFT_RESULT_STALE_COMMAND); /* behind the last frame: an old command */
         return;
     }
     c->frame = *cmd;

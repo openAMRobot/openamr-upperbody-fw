@@ -95,6 +95,12 @@ static void step_core(lift_node_t *n, uint32_t now_ms, const lift_cmd_t *cmd)
 
     lift_core_step(n->core, now_ms, &link, cmd);
     n->link_lost = false; /* the core has seen it */
+    if (n->bus_lost) {
+        /* A lost frame could have been a deny or a non-operational heartbeat: both need fresh evidence. */
+        n->bus_lost = false;
+        n->hb_seen = false;
+        lift_permit_rx_reset(&n->permit);
+    }
 }
 
 void lift_node_rx(lift_node_t *n, const lift_frame_t *f, uint32_t now_ms, bool clock_ok)
@@ -138,6 +144,7 @@ void lift_node_step(lift_node_t *n, uint32_t now_ms, bool clock_ok)
 void lift_node_link_lost(lift_node_t *n)
 {
     n->link_lost = true;
+    n->bus_lost = true;
 }
 
 bool lift_node_reset_requested(const lift_node_t *n)
@@ -222,13 +229,16 @@ void lift_node_tx(lift_node_t *n, uint32_t now_ms, lift_send_fn send, void *ctx)
         return;
     }
     lift_core_status(n->core, &s);
+    if (n->tpdo2_pending) {
+        send_diag(n, now_ms, &s, send, ctx); /* the outstanding diagnostic gets the next free slot */
+        if (n->tpdo2_pending) {
+            return;
+        }
+    }
     status_bytes(&s, bytes);
     changed = memcmp(bytes, n->last_status, sizeof(bytes)) != 0;
     if (n->status_sent && now_ms - n->last_status_ms < n->cfg.status_period_ms &&
         !(changed && now_ms - n->last_status_ms >= n->cfg.status_inhibit_ms)) {
-        if (n->tpdo2_pending) {
-            send_diag(n, now_ms, &s, send, ctx);
-        }
         return;
     }
     frame(&f, (uint16_t)(COB_TPDO1 + n->cfg.node_id), 8u);

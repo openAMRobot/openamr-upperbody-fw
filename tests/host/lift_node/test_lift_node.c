@@ -700,6 +700,60 @@ static void test_tx_frames(void)
     CHECK(n_sent == 2u && (sent[0].data[1] & 0x40u) == 0u); /* a change goes out after the inhibit time */
 }
 
+
+/* ---- re-check of 21 Dec -------------------------------------------------------------------------- */
+
+static void test_recheck_bus_loss_while_idle(void)
+{
+    /* M5: a bus loss reported while idle retires the old heartbeat and grant: HOME needs both fresh. */
+    setup();
+    granted();
+    hb(LIFT_NMT_OPERATIONAL);
+    lift_node_link_lost(&node);
+    step(); /* an idle step */
+    now++;
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) != LIFT_RESULT_OK);
+    CHECK(!driving());
+    hb(LIFT_NMT_OPERATIONAL);
+    granted();
+    CHECK(cmd(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+}
+
+static void test_recheck_tpdo2_under_backpressure(void)
+{
+    /* M7: only one non-priority slot at each status deadline: the pending TPDO2 gets it, TPDO1 is not
+     * repeated, and both keep flowing. */
+    uint32_t i;
+    uint8_t last_counter = 0xFFu;
+    bool counter_ok = true;
+
+    setup();
+    granted();
+    n_tpdo1 = n_tpdo2 = 0u;
+    for (i = 0u; i < 2000u; ++i) {
+        now++;
+        if (now % 50u == 0u) {
+            permit(1u);
+        }
+        if (now % 100u == 0u) {
+            hb(LIFT_NMT_OPERATIONAL);
+        }
+        step();
+        slots_free = (now % 100u == 0u) ? 3u : 0u; /* heartbeat plus one non-priority slot, only at the deadline */
+        {
+            const unsigned before = n_tpdo1;
+            lift_node_tx(&node, now, three_slots, NULL);
+            if (n_tpdo1 != before) {
+                counter_ok = counter_ok && (uint8_t)(last_counter + 1u) == last_tpdo1.data[7];
+                last_counter = last_tpdo1.data[7];
+            }
+        }
+    }
+    CHECK(n_tpdo1 >= 5u);
+    CHECK(n_tpdo2 + 1u >= n_tpdo1);
+    CHECK(counter_ok || n_tpdo1 == 0u);
+}
+
 int main(void)
 {
     RUN(test_p1_no_permit_since_boot);
@@ -728,5 +782,7 @@ int main(void)
     RUN(test_bus_loss_stops_run);
     RUN(test_repeated_nmt_start);
     RUN(test_tpdo2_on_three_slots);
+    RUN(test_recheck_bus_loss_while_idle);
+    RUN(test_recheck_tpdo2_under_backpressure);
     return TEST_END();
 }

@@ -451,7 +451,7 @@ static void test_standstill_fault_needs_standstill(void)
         if (now % 50u == 0u) {
             hw.pos.count++;
         }
-        step_cmd((now % 100u) == 0u ? &(lift_cmd_t){99u, LIFT_OP_STOP, 0u} : NULL);
+        step_cmd((now % 100u) == 0u ? &(lift_cmd_t){(uint8_t)(next_seq - 1u), LIFT_OP_STOP, 0u} : NULL);
     }
     CHECK((status().faults & LIFT_FAULT_STANDSTILL) != 0u);
     CHECK(command(LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_CLEAR_REFUSED);
@@ -647,13 +647,17 @@ static void test_conflict_and_wrap(void)
 {
     uint32_t i;
 
+    uint8_t seq;
+
     ready_homed();
-    CHECK(send(200u, LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_OK);
-    CHECK(send(200u, LIFT_OP_MOVE_TO_STOP, 1u) == LIFT_RESULT_SEQ_CONFLICT);
+    seq = next_seq;
+    CHECK(send(seq, LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_OK);
+    CHECK(send(seq, LIFT_OP_MOVE_TO_STOP, 1u) == LIFT_RESULT_SEQ_CONFLICT);
     CHECK(hw.applied == LIFT_MOTOR_OFF);
-    for (i = 0u; i < 300u; ++i) { /* normal sequence wrap: every new frame is executed */
-        CHECK(send((uint8_t)(201u + i), LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_OK);
+    for (i = 1u; i <= 300u; ++i) { /* normal sequence wrap: every new frame is executed */
+        CHECK(send((uint8_t)(seq + i), LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_OK);
     }
+    CHECK(send((uint8_t)(seq + 300u - 5u), LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_STALE_COMMAND); /* behind */
 }
 
 /* ---- requirement 5 (core side): generation, no replay --------------------------------------------- */
@@ -864,8 +868,8 @@ static void test_stop_position_reported_from_hall(void)
     CHECK(command(LIFT_OP_MOVE_TO_STOP, 1u) == LIFT_RESULT_OK);
     wait_phase(LIFT_PHASE_STOPPING, 60000u);
     CHECK(hw.applied == LIFT_MOTOR_BRAKE);
+    wait_phase(LIFT_PHASE_IDLE, 3000u); /* the host repeats until it sees the result */
     keeping = false;
-    wait_phase(LIFT_PHASE_IDLE, 3000u);
     CHECK(status().cmd_result == LIFT_RESULT_OK);
     CHECK(status().at_stop && status().stop_id == 1u);
     CHECK(status().position_um >= 175000 && status().position_um <= 177000);
@@ -874,8 +878,8 @@ static void test_stop_position_reported_from_hall(void)
     CHECK(command(LIFT_OP_MOVE_TO_STOP, 2u) == LIFT_RESULT_OK);
     wait_phase(LIFT_PHASE_STOPPING, 60000u);
     hw.pos.count += 3 * COUNTS_PER_MM; /* braking overshoot: brake travel counts */
-    keeping = false;
     wait_phase(LIFT_PHASE_IDLE, 3000u);
+    keeping = false;
     CHECK(status().cmd_result == LIFT_RESULT_STOP_MISSED);
     CHECK(!status().at_stop && status().stop_id == 0xFFu);
     CHECK(status().position_um > 347000);
@@ -1079,6 +1083,197 @@ static void test_invalid_config_refuses_motion(void)
     CHECK(hw.applied == LIFT_MOTOR_OFF);
 }
 
+
+/* ---- re-check of 21 Dec: the remaining partly-fixed cases ------------------------------------------ */
+
+/* Run until the next step would complete the stop at standstill; the scripted lift stands still. */
+static void until_last_brake_step(void)
+{
+    blocked = true;
+    while (core.phase == LIFT_PHASE_STOPPING &&
+           !(now + 1u - core.last_edge_ms >= profile.standstill_ms && now + 1u - core.phase_start_ms >= profile.standstill_ms)) {
+        run_ms(1u);
+    }
+}
+
+static void to_final_home_brake(void)
+{
+    setup_at(1000u);
+    rest();
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    blocked = true;
+    hw.verdict = LIFT_END_REACHED;
+    run_ms(1u);
+    hw.verdict = LIFT_END_NONE;
+    blocked = false;
+    wait_phase(LIFT_PHASE_STOPPING, 3000u);
+    CHECK(hw.applied == LIFT_MOTOR_BRAKE && core.home_pending);
+}
+
+static void test_recheck_backoff_distance_bounded(void)
+{
+    /* M2: a Hall step far beyond the back-off (within the 64-count sample limit) is not a home. */
+    setup_at(1000u);
+    rest();
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    blocked = true;
+    hw.verdict = LIFT_END_REACHED;
+    run_ms(1u);
+    hw.verdict = LIFT_END_NONE;
+    wait_phase(LIFT_PHASE_HOME_UP, 1000u);
+    hw.pos.count += 50;
+    run_ms(1u);
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+    CHECK((status().faults & LIFT_FAULT_TRAVEL) != 0u);
+    run_ms(3000u);
+    CHECK(!status().homed);
+}
+
+static void test_recheck_backoff_start_needs_current(void)
+{
+    /* M2: the OFF to UP transition of the back-off needs a readable current sample. */
+    setup_at(1000u);
+    rest();
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    blocked = true;
+    hw.verdict = LIFT_END_REACHED;
+    run_ms(1u);
+    hw.verdict = LIFT_END_NONE;
+    hw.sup.current_valid = false;
+    run_ms(1000u);
+    CHECK(!hw.ever[LIFT_MOTOR_UP]);
+    CHECK(status().faults != 0u && !status().homed);
+}
+
+static void test_recheck_brake_current_unreadable(void)
+{
+    /* M2: an unreadable current while braking is a fault, and the home candidate is discarded. */
+    to_final_home_brake();
+    hw.sup.current_valid = false;
+    run_ms(1u);
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+    CHECK((status().faults & LIFT_FAULT_DRIVE) != 0u);
+    hw.sup.current_valid = true;
+    run_ms(1000u);
+    CHECK(!status().homed);
+}
+
+static void test_recheck_vs_lost_on_final_brake_sample(void)
+{
+    /* M3: the supply disappears on the very sample that would complete the brake: no home. */
+    to_final_home_brake();
+    until_last_brake_step();
+    hw.sup.vs_mv = 0u;
+    run_ms(1u);
+    CHECK(!status().homed);
+    CHECK(status().cmd_result == LIFT_RESULT_NO_MOTOR_POWER);
+    CHECK(hw.applied == LIFT_MOTOR_OFF);
+}
+
+static void test_recheck_link_lost_on_final_brake_sample(void)
+{
+    /* M5: link loss on the completing sample: no home, F07. */
+    to_final_home_brake();
+    until_last_brake_step();
+    link.link_ok = false;
+    run_ms(1u);
+    CHECK(!status().homed);
+    CHECK((status().faults & LIFT_FAULT_LINK) != 0u);
+    link.link_ok = true;
+}
+
+static void test_recheck_vs_lost_at_move_arrival(void)
+{
+    /* M5: supply loss on the sample that completes a move's arrival brake: the loss is the result. */
+    ready_homed();
+    rest();
+    CHECK(command(LIFT_OP_MOVE_TO_STOP, 1u) == LIFT_RESULT_OK);
+    wait_phase(LIFT_PHASE_STOPPING, 60000u);
+    until_last_brake_step();
+    hw.sup.vs_mv = 0u;
+    run_ms(1u);
+    CHECK(status().cmd_result == LIFT_RESULT_NO_MOTOR_POWER);
+    CHECK(!status().at_stop || status().cmd_result != LIFT_RESULT_OK);
+}
+
+static void test_recheck_standstill_needs_valid_samples(void)
+{
+    /* M3: after a stop timeout, a quiet interval of INVALID Hall samples does not allow CLEAR. */
+    uint32_t i;
+
+    ready_homed();
+    rest();
+    CHECK(command(LIFT_OP_MOVE_TO_STOP, 2u) == LIFT_RESULT_OK);
+    run_ms(100u);
+    CHECK(command(LIFT_OP_STOP, 0u) == LIFT_RESULT_OK);
+    keeping = false;
+    blocked = true;
+    for (i = 0u; i < 2500u; ++i) {
+        if (now % 50u == 0u) {
+            hw.pos.count++;
+        }
+        step_cmd((now % 100u) == 0u ? &(lift_cmd_t){(uint8_t)(next_seq - 1u), LIFT_OP_STOP, 0u} : NULL);
+    }
+    CHECK((status().faults & LIFT_FAULT_STANDSTILL) != 0u);
+    hw.pos.valid = false;
+    run_ms(250u);
+    hw.pos.valid = true;
+    CHECK(command(LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_CLEAR_REFUSED);
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_FAULT);
+    run_ms(250u);
+    CHECK(command(LIFT_OP_CLEAR_FAULT, 0u) == LIFT_RESULT_OK);
+}
+
+static void test_recheck_earlier_home_after_later_run(void)
+{
+    /* M4: HOME A ran and stopped, a later command took the drive, deny and regrant: A again does not run. */
+    lift_cmd_t a;
+
+    setup_at(1000u);
+    rest();
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    a = keep;
+    run_ms(50u);
+    CHECK(command(LIFT_OP_STOP, 0u) == LIFT_RESULT_OK);
+    keeping = false;
+    wait_phase(LIFT_PHASE_IDLE, 3000u);
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK); /* B owns the drive */
+    keeping = false;
+    link.permit_valid = false;
+    run_ms(1u);
+    wait_phase(LIFT_PHASE_IDLE, 3000u);
+    link.permit_valid = true;
+    link.permit_generation = 2u;
+    (void)memset(hw.ever, 0, sizeof(hw.ever));
+    step_cmd(&a);
+    run_ms(500u);
+    CHECK(!hw.ever[LIFT_MOTOR_DOWN]);
+    CHECK(status().cmd_result == LIFT_RESULT_STALE_COMMAND);
+}
+
+static void test_recheck_new_home_after_wrap(void)
+{
+    /* M4: after an ordinary 8-bit wrap, a new HOME that happens to equal an earlier accepted tuple runs. */
+    lift_cmd_t a;
+    uint32_t i;
+
+    setup_at(1000u);
+    rest();
+    CHECK(command(LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    a = keep;
+    run_ms(50u);
+    keeping = false;
+    for (i = 1u; i < 256u; ++i) {
+        (void)send((uint8_t)(a.seq + i), (i % 2u) != 0u ? LIFT_OP_STOP : LIFT_OP_CLEAR_FAULT, 0u);
+        run_ms(5u);
+    }
+    run_ms(300u);
+    CHECK(core.phase == LIFT_PHASE_IDLE);
+    (void)memset(hw.ever, 0, sizeof(hw.ever));
+    CHECK(send(a.seq, LIFT_OP_START_HOMING, 0u) == LIFT_RESULT_OK);
+    CHECK(hw.ever[LIFT_MOTOR_DOWN]);
+}
+
 int main(void)
 {
     RUN(test_home_mid_stroke);
@@ -1128,5 +1323,14 @@ int main(void)
     RUN(test_shipped_profile_uncommissioned);
     RUN(test_geometry_and_duty_limits);
     RUN(test_invalid_config_refuses_motion);
+    RUN(test_recheck_backoff_distance_bounded);
+    RUN(test_recheck_backoff_start_needs_current);
+    RUN(test_recheck_brake_current_unreadable);
+    RUN(test_recheck_vs_lost_on_final_brake_sample);
+    RUN(test_recheck_link_lost_on_final_brake_sample);
+    RUN(test_recheck_vs_lost_at_move_arrival);
+    RUN(test_recheck_standstill_needs_valid_samples);
+    RUN(test_recheck_earlier_home_after_later_run);
+    RUN(test_recheck_new_home_after_wrap);
     return TEST_END();
 }

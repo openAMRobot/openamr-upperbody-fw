@@ -25,7 +25,7 @@
  *               flags: 0 position valid, 1 at stop, 2 moving, 3-4 end switches (none: always 0),
  *                      5 fault latched, 6 motor power, 7 recovery required (unhomed)
  *   tx 0x290  TPDO2 LiftDiag, layout version 2 (not the v1 LiftStatus2), 8 bytes, after every
- *             TPDO1; if no transmit slot is free it is sent on a later pass, TPDO1 is not repeated:
+ *             TPDO1; if no transmit slot is free it takes the next free slot, before any new TPDO1:
  *               0 layout version (2), 1 latched faults, 2-3 current mA, 4 permit generation (low
  *               byte), 5 last permit reason, 6 live: 0 drive fault, 1 clock ok, 2 duty budget left,
  *               3 permit valid, 4 link ok; 7 reset cause (board)
@@ -80,6 +80,7 @@ typedef struct {
     uint8_t hb_state;
     uint32_t hb_rx_ms;
     bool link_lost;
+    bool bus_lost; /* after the core has seen it: the old heartbeat and grant are retired */
     uint32_t next_hb_ms;
     uint32_t last_status_ms;
     bool status_sent;
@@ -103,7 +104,8 @@ void lift_node_tx(lift_node_t *n, uint32_t now_ms, lift_send_fn send, void *ctx)
 /* The link view at now_ms (expires the permit first). */
 lift_link_view_t lift_node_link(lift_node_t *n, uint32_t now_ms);
 
-/* The board lost frames or the bus (bus-off, receive overrun): treated as a link loss. */
+/* The board lost frames or the bus (bus-off, receive overrun): a link loss for the next step; then
+ * the old heartbeat and grant are retired, so motion needs a fresh heartbeat and a fresh grant. */
 void lift_node_link_lost(lift_node_t *n);
 
 /* NMT reset node was received: the board drives OFF and resets. */
