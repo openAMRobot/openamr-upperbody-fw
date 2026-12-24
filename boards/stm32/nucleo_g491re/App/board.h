@@ -2,7 +2,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
-/* NUCLEO-G491RE board layer of CTL-017: registers only (CMSIS), no HAL. */
+/* NUCLEO-G491RE and NUCLEO-G474RE board layer of CTL-017: registers only (CMSIS), no HAL. */
 #include "oamr/can_tx_tracker.h"
 #include "oamr/lift_node.h"
 
@@ -10,7 +10,8 @@
 #include <stdint.h>
 
 /* board_early.c: SystemInit, the first code after reset (before .data and .bss): every bridge
- * input low, PB9/PA15 high impedance, UCPD dead-battery pull-downs off, FPU on. */
+ * input low, PB9/PA15 high impedance, UCPD dead-battery pull-downs off, then the device check
+ * (board_id.h: on the wrong device it stops there, outputs low), FPU on. */
 void SystemInit(void);
 void board_bridge_off(void);
 

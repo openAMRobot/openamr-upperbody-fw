@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "board.h"
+#include "board_id.h"
 #include "board_pins.h"
 
 /* Runs from the reset handler before .data and .bss exist: registers and the stack only. */
@@ -35,6 +36,14 @@ void _init(void)
 {
 }
 
+/* Wrong device for this image (board_id.h): the bridge inputs stay low; no clock, CAN or main, so
+ * the node never boots on CAN3. A debugger halt shows this function. */
+static void __attribute__((noreturn, noinline)) board_wrong_device(void)
+{
+    for (;;) {
+    }
+}
+
 void SystemInit(void)
 {
     RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOBEN | RCC_AHB2ENR_GPIOCEN;
@@ -55,6 +64,10 @@ void SystemInit(void)
     RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
     (void)RCC->APB1ENR1;
     PWR->CR3 |= PWR_CR3_UCPD_DBDIS;
+
+    if (!board_id_matches(DBGMCU->IDCODE)) {
+        board_wrong_device();
+    }
 
     SCB->CPACR |= (3u << 20) | (3u << 22); /* FPU full access */
 }
