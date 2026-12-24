@@ -1,12 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* STM32G491RE: 512 KiB flash; SRAM1 80 KiB + SRAM2 16 KiB contiguous at 0x20000000 (CCM SRAM unused). */
+/* Sections shared by stm32g491re_flash.ld and stm32g474re_flash.ld (those define MEMORY). Everything
+ * is linked to FLASH and to RAM (SRAM1 + SRAM2); nothing is placed in CCMRAM. */
 ENTRY(Reset_Handler)
-
-MEMORY
-{
-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
-    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 96K
-}
 
 _estack = ORIGIN(RAM) + LENGTH(RAM);
 _min_stack = 0x1000;

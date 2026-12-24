@@ -3,9 +3,10 @@
 #define BOARD_PINS_H
 
 /*
- * NUCLEO-G491RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
+ * NUCLEO-G491RE or NUCLEO-G474RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
  * section 3). Hall pins: the candidate pair of the FW10 review (TIM20, the G491 has no TIM5), checked
- * against ST open pin data STM32G491R(C-E)Tx / GPIO STM32G49x_gpio_v1_0.
+ * against ST open pin data STM32G491R(C-E)Tx / GPIO STM32G49x_gpio_v1_0; the G474RE has the same pins
+ * and functions (DS12288 tables 11 to 13).
  *
  *   function   Arduino  pin    use
  *   IN U       D11      PA7    GPIO, M1 (connector pin 1)
