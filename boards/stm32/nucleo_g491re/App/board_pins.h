@@ -3,9 +3,9 @@
 #define BOARD_PINS_H
 
 /*
- * NUCLEO-G491RE or NUCLEO-G474RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
- * section 3). Hall pins (24 Dec 2026): D7/D8 screw terminals of the DFR0131, not used by the IFX007T
- * shield; DS13122 tables 12 and 13, UM2505 table 15. The G474RE has the same pins and functions.
+ * NUCLEO-G491RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of
+ * 20 Dec 2026, section 3). Hall pins (24 Dec 2026): D7/D8 screw terminals of the DFR0131, not used by
+ * the IFX007T shield; DS13122 tables 12 and 13, UM2505 table 15.
  *
  *   function   Arduino  pin    use
  *   IN U       D11      PA7    GPIO, M1 (connector pin 1)

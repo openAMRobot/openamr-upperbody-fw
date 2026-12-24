@@ -2,7 +2,7 @@
 #ifndef BOARD_H
 #define BOARD_H
 
-/* NUCLEO-G491RE and NUCLEO-G474RE board layer of CTL-017: registers only (CMSIS), no HAL. */
+/* NUCLEO-G491RE board layer of CTL-017: registers only (CMSIS), no HAL. */
 #include "oamr/can_tx_tracker.h"
 #include "oamr/lift_node.h"
 

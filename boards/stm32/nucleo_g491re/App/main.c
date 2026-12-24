@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * CTL-017 lift controller on NUCLEO-G491RE or NUCLEO-G474RE (one image each, CTL017_BOARD).
+ * CTL-017 lift controller on NUCLEO-G491RE.
  *
  * Loop, once per millisecond:
  *   time (platform-fw tick_clock: TIM2 1 MHz against the SysTick ms) -> CAN service (a lost frame

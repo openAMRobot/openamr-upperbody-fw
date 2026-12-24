@@ -1,4 +1,4 @@
-# CTL-017 lift controller on NUCLEO-G491RE or NUCLEO-G474RE
+# CTL-017 lift controller on NUCLEO-G491RE
 
 Status: **draft, lane H**. Built and tested on the host and in CI only. Not released for powered lift motion: that needs the bench evidence below and two human lane-H approvals, one of them Evans. The hardwired stop chain (PNOZ s3 and two contactors) removes lift motor power on its own; nothing here is part of it.
 
@@ -13,41 +13,36 @@ This branch replaces the stacked drafts #25 (motion core), #26 (verification), #
 | implementations | `firmware/lift_hw/{ifx007t,hall2,internal_cutoff}/` | IFX007T bridge and IS/VS sense, two-Hall counter, end stop from the internal cut-off |
 | node | `firmware/lift_node/` | CAN3 frames: NMT, heartbeat, permit consumer, LiftCommand, status |
 | shared | `firmware/timebase/`, `firmware/transport/` | platform-fw `tick_clock` and `can_tx_tracker`, unchanged copies (section 8) |
-| board | `boards/stm32/nucleo_g491re/` | clocks, pins, TIM1 Hall counter, ADC1, FDCAN1, IWDG, early boot and device check, for both boards (`CTL017_BOARD`). CMSIS registers, no HAL |
+| board | `boards/stm32/nucleo_g491re/` | clocks, pins, TIM1 Hall counter, ADC1, FDCAN1, IWDG, early boot and device check. CMSIS registers, no HAL |
 | configuration | `boards/stm32/nucleo_g491re/Config/oamr_lift_config.h` | every measured or data-sheet value, with its source |
 
-### Images: one per board
+### Image
 
-The same source builds two images; pins, peripherals and behaviour are the same on both boards (pin and peripheral check of 24 Dec 2026). Only the device header, the ST startup file (vector table) and the linker memory map differ.
-
-| `CTL017_BOARD` | Board | Device macro, CMSIS header, startup | Linker script | DEV_ID | Files |
-|---|---|---|---|---|---|
-| `g491re` (default) | NUCLEO-G491RE | `STM32G491xx`, `stm32g491xx.h`, `startup_stm32g491xx.s` | `stm32g491re_flash.ld`: 512 KiB flash, 96 KiB SRAM1+2 linked, 16 KiB CCM (112 KiB) | 0x479 | `ctl017-g491re.{elf,hex,bin,map}` |
-| `g474re` | NUCLEO-G474RE | `STM32G474xx`, `stm32g474xx.h`, `startup_stm32g474xx.s` | `stm32g474re_flash.ld`: 512 KiB flash, 96 KiB SRAM1+2 linked, 32 KiB CCM (128 KiB) | 0x469 | `ctl017-g474re.{elf,hex,bin,map}` |
+One image, for the NUCLEO-G491RE only: `ctl017-g491re.{elf,hex,bin,map}`.
 
 ```
 boards/stm32/nucleo_g491re/fetch_cmsis.sh
-cmake -S boards/stm32/nucleo_g491re -B build/g474re -G Ninja -DCTL017_BOARD=g474re \
+cmake -S boards/stm32/nucleo_g491re -B build/g491re -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=$PWD/boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake
-cmake --build build/g474re
+cmake --build build/g491re
 ```
 
-**Never flash the G491 file onto a G474, or the reverse.** Each image reads `DBGMCU_IDCODE` DEV_ID (RM0440 47.6.1) in `SystemInit`, after the pin set-up has driven the six bridge inputs low; on the other device it stays there (`board_wrong_device`): no clock, CAN or `main`, all six inputs low, no boot-up frame on CAN3. A debugger halt shows that function. DEV_ID names the device category, not the board: also check the board label. The image never erases or programs flash and writes no option bytes; never copy an option-byte preset between the two devices (bit 22 is DBANK on the G474, PB4_PUPEN on the G491).
+**Device check.** `SystemInit` reads `DBGMCU_IDCODE` DEV_ID (RM0440 47.6.1) after the pin set-up has driven the six bridge inputs low. If it is not 0x479 (STM32G491), the image stays there (`board_wrong_device`): no clock, CAN or `main`, all six inputs low, no boot-up frame on CAN3. A debugger halt shows that function. DEV_ID names the device category, not the board: also check the board label. The image never erases or programs flash and writes no option bytes.
 
-CI (`image`) builds both, checks for each the vector table at 0x08000000, the initial SP 0x20018000, the device's startup file and its DEV_ID in `SystemInit`, and publishes `ctl017-<board>-<sha>` with `SHA256SUMS`. The host test `tests/host/board_id` runs the check for each device macro.
+CI (`image`) checks the vector table at 0x08000000, the initial SP 0x20018000 and DEV_ID 0x479 in `SystemInit`, and publishes `ctl017-g491re-<sha>` with `SHA256SUMS`. The host test `tests/host/board_id` checks that every other DEV_ID is refused.
 
 The end stop is a build profile (`OAMR_LIFT_END_STOP`): `internal_cutoff` is the only one implemented; `ref_sensor` is reserved. `lift_core_include_guard` fails if the core or an interface header includes anything but the core, the four interfaces and C standard headers.
 
 ## 2. Pins (Alex, solderless decision of 20 Dec 2026, section 3; DFR0131 terminal interposer)
 
-| Function | Arduino | G491RE / G474RE | Use |
+| Function | Arduino | G491RE | Use |
 |---|---|---|---|
 | IN U / V / W | D11 / D10 / D9 | PA7 / PB6 / PC7 | GPIO; W always low |
 | INH U / V / W | D6 / D5 / D3 | PB10 / PB4 / PB3 | GPIO; W always low |
 | Hall 1 / 2 | D7 / D8 | PA8 / PA9 | TIM1 CH1 / CH2 AF6, encoder mode, no internal pull. Wired to the DFR0131 screw terminals; the IFX007T shield leaves D7 and D8 open |
 | VS | A0 | PA0 | ADC1_IN1 through the shield divider |
 | IS | A4 | PC1 | ADC1_IN7 (shipped bridges: A4 on PC1, not PB9) |
-| CAN | | PA11 / PA12 | FDCAN1 AF9 (H723 FDCAN3 to the lift board's FDCAN1) |
+| CAN | | PA11 / PA12 | FDCAN1 AF9 (H723 FDCAN3 to G491 FDCAN1) |
 | high impedance | | PB9, PA15 | analog, no pull |
 
 All six bridge inputs have 4.7 kOhm pull-downs on the shield terminals. They hold the inputs low from reset until the first instruction of `SystemInit`, and through a reset, a reflash or a watchdog reset.
@@ -161,7 +156,7 @@ Compared with the OD proposal v1 of #21/#22, this build has no SDO server, no EM
 
 ## 6. Safe outputs
 
-- `SystemInit`, the first code after reset (before `.data` and `.bss`), drives INH U/V/W then IN U/V/W low as push-pull outputs (PB4 loses its NJTRST pull-up), sets PB9 and PA15 analog, disables the UCPD1 dead-battery pull-downs, then checks the device (section 1, Images): on the wrong device it stops there with all six low.
+- `SystemInit`, the first code after reset (before `.data` and `.bss`), drives INH U/V/W then IN U/V/W low as push-pull outputs (PB4 loses its NJTRST pull-up), sets PB9 and PA15 analog, disables the UCPD1 dead-battery pull-downs, then checks the device (section 1, Image): on the wrong device it stops there with all six low.
 - Clock start-up (`board_clock.c`, RM0440 6.1.5 and 7.2.7): AHB /2 before range 1 boost (R1MODE cleared), then 4 wait states, PLL, at least 1 us, AHB /1.
 - From then on the outputs change only through the core; at init and in every idle, fault and loss state the command is OFF (all six low). There is no PWM timer and no output toggling before a deliberate, admitted command.
 - Clock, ADC, CAN or end-stop configuration failure at start-up: outputs off and the board halts before the watchdog starts. An invalid lift configuration refuses every motion command (13).
@@ -191,26 +186,26 @@ Host test projects: `tests/host/shared`, `tests/host/lift_core`, `tests/host/lif
 | 4 live and latched drive fault; no move unhomed; no restart; fresh command after reset | `lift_core.c` `command`, `lift_node.c` | `test_drive_fault_live_and_latched`, `test_no_move_after_stall_without_home`, `test_every_fault_drops_reference`, `test_restored_link_never_restarts`, `test_after_reset_needs_fresh_command_and_guards`, `test_first_frame_after_reset_is_baseline`, `test_baseline_stop_acts`, `test_accepted_command_never_restarts`, `test_accepted_repeat_after_other_frame`, `test_stop_frames`, `test_conflict_and_wrap`, `test_old_accepted_home_after_regrant` |
 | 5 permit per contract, link supervision | `lift_permit_rx.c`, `lift_node.c`, `loss()` | `test_p1` to `test_p12`, `test_p5_expiry_while_moving_rx_before_step`, `test_p5b_silence_stops_at_200ms`, `test_h723_bootup_withdraws`, `test_old_command_cannot_start_after_regrant`, `test_generation_change_stops_run`, `test_refused_command_repeat_after_regrant`, `test_permit_loss_in_every_active_phase`, `test_permit_withdraw_while_moving`, `test_heartbeat_deadline_receiver_order`, `test_non_operational_heartbeat_in_one_pass`, `test_reset_communication_needs_fresh_heartbeat`, `test_bus_loss_stops_run`, `test_repeated_nmt_start`, `test_keepalive_expiry_is_f07`, `test_brake_needs_command_frames`, `test_loss_during_arrival_brake` |
 | 6 FW10 fixes | step order, `lift_duty.c`, `finish_stop` | `test_off_drive_edges_drop_reference`, `test_home_bad_hall_same_step`, `test_samples_before_command`, `test_keepalive_expiry_is_f07`, `test_keepalive_of_other_command_does_not_feed_run`, `test_reset_rest_from_first_step`, `test_stop_position_reported_from_hall`, `test_duty_includes_braking`, `test_duty_window_never_over_60s`, `test_duty_budget_trips_brake_to_off`, `test_home_reserve_is_drive_and_brake` |
-| 7 safe outputs, status, image on its own device | `board_early.c`, `board_id.h`, `ifx007t.c`, `board_iwdg.c`, `lift_node.c` | `test_board_id_g491`, `test_board_id_g474`, `board_id_needs_one_device`, `test_truth_table`, `test_write_order_and_no_toggle`, `test_init_applies_off`, `test_fault_off_same_step`, `test_loss_while_braking_goes_off`, `test_tx_frames`, `test_tpdo2_on_three_slots`; board: bench only |
+| 7 safe outputs, status, image on the G491 only | `board_early.c`, `board_id.h`, `ifx007t.c`, `board_iwdg.c`, `lift_node.c` | `test_board_id`, `test_truth_table`, `test_write_order_and_no_toggle`, `test_init_applies_off`, `test_fault_off_same_step`, `test_loss_while_braking_goes_off`, `test_tx_frames`, `test_tpdo2_on_three_slots`; board: bench only |
 | 8 geometry | `lift_config.c` | `test_geometry_and_duty_limits` |
 
 ## 10. What is host or simulation only
 
-Everything above runs on the host or in CI: the core, the node and the hardware implementations against scripted inputs and a column model with placeholder speed and currents. The G491RE and G474RE images are built in CI but have not run on a board. The board layer (clock tree, TIM1 counting, ADC scaling, FDCAN timing and filters, IWDG period, reset levels) is not tested on the host and needs the bench.
+Everything above runs on the host or in CI: the core, the node and the hardware implementations against scripted inputs and a column model with placeholder speed and currents. The image is built in CI but has not run on a board. The board layer (clock tree, TIM1 counting, ADC scaling, FDCAN timing and filters, IWDG period, reset levels) is not tested on the host and needs the bench.
 
 ## 11. First check on the bench: lift motor electrically isolated, no motion
 
 Alex approved this check only. The motor connector is out (or M1/M2 open), the switched stage supply is isolated and unqualified Hall leads are disconnected. **No HOME or MOVE command is sent** (the image refuses them anyway: uncommissioned profile, 13).
 
 1. With power off: the DFR0131 seats and passes the six bridge nets; the six local 4.7 kOhm pull-downs, common logic ground, A0 to A3 trims, A4 clamp and A4 to PC1 / A5 to PC0 routing are as in Alex's section 3. Do not press the DFR0131 A5 button. CAN3 terminated, 500 kbit/s, with an active peer to acknowledge.
-2. Read the board label (NUCLEO-G491RE or NUCLEO-G474RE) and flash the matching CI image of the PR head only: artifact `ctl017-g491re-<sha>` or `ctl017-g474re-<sha>`; check the HEX SHA-256 against its `SHA256SUMS` and the PR. Never the G491 file on a G474. Record DEV_ID and REV_ID (`0xE0042000`) and the option bytes as read, without changing them.
-   - **Delivered G474RE:** flash `ctl017-g474re.hex`. Check the wrong-image case once, deliberately and with the debugger attached: `ctl017-g491re.hex` on the G474 must stay in `board_wrong_device` with all six inputs low and no CAN3 frame; then reflash `ctl017-g474re.hex`. Repeat a cold power-up at least ten times: boot-up 0x710 each time, heartbeat 100 ms, CAN bit 2 us (170 MHz clock start).
-3. Scope INH U/V/W and IN U/V/W at the shield pins through logic power-up, NRST held and released, a reflash and a debug halt longer than 200 ms (the IWDG must reset: new boot-up, TPDO2 byte 7 bit 2 set; other reset bits may coexist). All six stay low; record the levels against the IFX007T input low threshold. Measure the switched VS independently: TPDO1 bit 6 is a present bit, not a voltage.
-4. On CAN3: boot-up 0x710 `00`, then a heartbeat every 100 ms; after NMT start, TPDO1 0x190 every 100 ms (UNHOMED, flag bit 7, bits 3 and 4 always 0) and **TPDO2 0x290 with every TPDO1** (byte 0 = 2). A missing TPDO2 is a recorded failure.
-5. Permit: grants, deny, an observed H723 boot-up, 200 ms silence and a real NMT leave and re-enter. Watch TPDO2 byte 6 bit 3 (permit valid) and byte 4 (generation, +1 per grant after a withdrawal). After OPERATIONAL resumes, no valid permit before a fresh grant. A repeated NMT START must not clear the permit.
-6. Commands, no motion: the first frame after a reset answers 14 (a STOP answers 0); fresh STOP and CLEAR_FAULT answer 0. TPDO2 byte 6 bit 2 (duty budget left) stays clear for 540 s after the reset; set earlier is a recorded failure. The six inputs stay low throughout.
-7. Readbacks with the stage supply isolated: TPDO1 bit 6 clear, IS near 0 (TPDO2 bytes 2 and 3), no live drive fault.
-8. Not in this check (need the motor, measured values and the approvals): A4/A5 transients with the motor running, current calibration, Hall direction and scale, cut-off current, braking distance, first homing.
+2. Before any erase: read the board label (NUCLEO-G491RE) and, over ST-LINK, DEV_ID (`0xE0042000` bits 11:0, 0x479), REV_ID and the option bytes; record them, change nothing. Any other label or DEV_ID: stop, do not flash. Check the SHA-256 of `ctl017-g491re.hex` from the CI artifact `ctl017-g491re-<sha>` of the PR head against its `SHA256SUMS` and the PR, then flash only that file.
+3. Close the debug session and cold-boot (power off and on) at least ten times. Each time: boot-up 0x710, a heartbeat every 100 ms, CAN bit 2 us (170 MHz clock start) and the six bridge inputs low at the shield pins. No HOME or MOVE.
+4. Scope INH U/V/W and IN U/V/W at the shield pins through logic power-up, NRST held and released, a reflash and a debug halt longer than 200 ms (the IWDG must reset: new boot-up, TPDO2 byte 7 bit 2 set; other reset bits may coexist). All six stay low; record the levels against the IFX007T input low threshold. Measure the switched VS independently: TPDO1 bit 6 is a present bit, not a voltage.
+5. On CAN3: boot-up 0x710 `00`, then a heartbeat every 100 ms; after NMT start, TPDO1 0x190 every 100 ms (UNHOMED, flag bit 7, bits 3 and 4 always 0) and **TPDO2 0x290 with every TPDO1** (byte 0 = 2). A missing TPDO2 is a recorded failure.
+6. Permit: grants, deny, an observed H723 boot-up, 200 ms silence and a real NMT leave and re-enter. Watch TPDO2 byte 6 bit 3 (permit valid) and byte 4 (generation, +1 per grant after a withdrawal). After OPERATIONAL resumes, no valid permit before a fresh grant. A repeated NMT START must not clear the permit.
+7. Commands, no motion: the first frame after a reset answers 14 (a STOP answers 0); fresh STOP and CLEAR_FAULT answer 0. TPDO2 byte 6 bit 2 (duty budget left) stays clear for 540 s after the reset; set earlier is a recorded failure. The six inputs stay low throughout.
+8. Readbacks with the stage supply isolated: TPDO1 bit 6 clear, IS near 0 (TPDO2 bytes 2 and 3), no live drive fault.
+9. Not in this check (need the motor, measured values and the approvals): A4/A5 transients with the motor running, current calibration, Hall direction and scale, cut-off current, braking distance, first homing.
 
 ## 12. Open items
 

@@ -2,7 +2,7 @@ name: Lift firmware
 
 # CTL-017 lift controller: host tests of every tests/host project (warnings as errors, ASan and
 # UBSan), the check that the shared platform-fw modules are unchanged copies of the pinned commit,
-# and one image each for NUCLEO-G491RE and NUCLEO-G474RE. No hardware is involved.
+# and the NUCLEO-G491RE image. No hardware is involved.
 on:
   workflow_dispatch:
   pull_request:
@@ -70,19 +70,12 @@ jobs:
           tools/sync/check_shared_modules.sh --source .platform-fw | tee -a "$GITHUB_STEP_SUMMARY"
 
   image:
-    name: NUCLEO-${{ matrix.label }} image
+    name: NUCLEO-G491RE image
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One image per board; each refuses to run on the other (App/board_id.h).
-          - { board: g491re, label: G491RE, dev_id: "0x479", other_id: "0x469", startup_only: TIM7_IRQHandler }
-          - { board: g474re, label: G474RE, dev_id: "0x469", other_id: "0x479", startup_only: TIM5_IRQHandler }
     env:
-      OUT: build/${{ matrix.board }}
-      IMAGE: ctl017-${{ matrix.board }}
+      OUT: build/g491re
+      IMAGE: ctl017-g491re
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Tools
@@ -93,10 +86,10 @@ jobs:
         run: |
           set -euo pipefail
           boards/stm32/nucleo_g491re/fetch_cmsis.sh
-          cmake -S boards/stm32/nucleo_g491re -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DCTL017_BOARD=${{ matrix.board }} \
+          cmake -S boards/stm32/nucleo_g491re -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake"
           cmake --build "$OUT" 2>&1 | tee "$OUT.log"
-          if grep -E ': warning:' "$OUT.log"; then echo "::error::warnings in the ${{ matrix.label }} build"; exit 1; fi
+          if grep -E ': warning:' "$OUT.log"; then echo "::error::warnings in the G491RE build"; exit 1; fi
       - name: Check the image
         run: |
           set -euo pipefail
@@ -106,20 +99,16 @@ jobs:
           read -r sp reset < <(od -An -tx4 -N8 "$OUT/$IMAGE.bin")
           [ "$sp" = 20018000 ] || { echo "::error::initial SP $sp"; exit 1; }
           [ $(( 0x$reset & 1 )) = 1 ] && [ $(( 0x$reset >> 19 )) = $(( 0x08000000 >> 19 )) ] || { echo "::error::reset vector $reset"; exit 1; }
-          # The startup file of this device: a vector only it has.
-          arm-none-eabi-nm "$elf" | grep -qw "${{ matrix.startup_only }}" || { echo "::error::wrong startup file"; exit 1; }
-          # The device check in SystemInit compares with this device's DEV_ID only.
-          own=$(( ${{ matrix.dev_id }} )); other=$(( ${{ matrix.other_id }} ))
+          # The device check in SystemInit: DEV_ID 0x479 (1145).
           arm-none-eabi-objdump -d --disassemble=SystemInit "$elf" > "$OUT/systeminit.lst"
-          grep -qE "#$own\b|${{ matrix.dev_id }}\b" "$OUT/systeminit.lst" || { echo "::error::DEV_ID ${{ matrix.dev_id }} not in SystemInit"; exit 1; }
-          ! grep -qE "#$other\b|${{ matrix.other_id }}\b" "$OUT/systeminit.lst" || { echo "::error::other DEV_ID in SystemInit"; exit 1; }
+          grep -qE '#1145\b|0x479\b' "$OUT/systeminit.lst" || { echo "::error::DEV_ID 0x479 not in SystemInit"; exit 1; }
           arm-none-eabi-nm "$elf" | grep -qw board_wrong_device
           (cd "$OUT" && sha256sum "$IMAGE.elf" "$IMAGE.hex" "$IMAGE.bin" > SHA256SUMS)
-          { echo "**NUCLEO-${{ matrix.label }}** only (DEV_ID ${{ matrix.dev_id }}); commit \`${{ github.sha }}\`"
+          { echo "**NUCLEO-G491RE** only (DEV_ID 0x479); commit \`${{ github.sha }}\`"
             echo '```'; arm-none-eabi-size "$elf"; cat "$OUT/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ctl017-${{ matrix.board }}-${{ github.sha }}
+          name: ctl017-g491re-${{ github.sha }}
           path: |
             ${{ env.OUT }}/${{ env.IMAGE }}.elf
             ${{ env.OUT }}/${{ env.IMAGE }}.hex

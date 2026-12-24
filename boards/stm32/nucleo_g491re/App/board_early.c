@@ -36,7 +36,7 @@ void _init(void)
 {
 }
 
-/* Wrong device for this image (board_id.h): the bridge inputs stay low; no clock, CAN or main, so
+/* Not an STM32G491 (board_id.h): the bridge inputs stay low; no clock, CAN or main, so
  * the node never boots on CAN3. A debugger halt shows this function. */
 static void __attribute__((noreturn, noinline)) board_wrong_device(void)
 {
