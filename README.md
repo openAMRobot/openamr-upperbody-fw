@@ -7,7 +7,9 @@ Upper-body firmware scope for OpenAMRobot: any required non-vendor end-effector 
 >
 > **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
 
-> **Status:** Draft CTL-017 lift controller firmware for the NUCLEO-G491RE (NUCLEO-G491RE, DFR0131 terminal interposer, IFX007T shield; lane H, host and CI tested only, no powered lift): [`docs/lift/ctl017-lift-controller.md`](docs/lift/ctl017-lift-controller.md).
+> **Status:** Draft CTL-017 lift controller firmware for the NUCLEO-G491RE or NUCLEO-G474RE (with the DFR0131 terminal interposer and IFX007T shield; lane H, host and CI tested only, no powered lift): [`docs/lift/ctl017-lift-controller.md`](docs/lift/ctl017-lift-controller.md).
+>
+> **One image per board:** `ctl017-g491re.hex` only on a NUCLEO-G491RE, `ctl017-g474re.hex` only on a NUCLEO-G474RE. Never flash the G491 file onto a G474 (or the reverse): the vectors differ, and the image stops at start-up with the bridge off on the wrong device. Check the board label before flashing.
 
 The lift is approved in principle for OpenAMRobot 2.0 (P-03 Decision Addendum revision 19.0). Lift control is part of 2.0. The STM32H723ZG base controller (NUCLEO-H723ZG) commands the lift through a small CAN-to-lift interface module, an MCU or ready-made module acting as a CAN node on CAN3, through the generic actuator interface of the firmware core. Non-lift firmware in this repository needs its own agreed scope and acceptance criteria.
 
