@@ -51,6 +51,14 @@
 # Not safety: /firmware/ctl017/outputs/ (head light, tablet power enable) states it is not a
 # safety function; it stays under * with the same owner.
 
+# CTL-017 lift controller on NUCLEO-G491RE: portable core, hardware interfaces and their
+# implementations (bridge enable, brake), CAN node and permit consumer, board layer with the
+# early bridge-off, watchdog and the lift configuration.
+/firmware/lift_core/                                  @Evans-Kwashie
+/firmware/lift_hw/                                    @Evans-Kwashie
+/firmware/lift_node/                                  @Evans-Kwashie
+/boards/stm32/nucleo_g491re/                          @Evans-Kwashie
+
 # Safety name patterns, a catch-all for files added later (in addition to the explicit
 # paths above, not instead of them): lift stop, position hold, E-stop, brake, watchdog,
 # motor and drive enable, permit.

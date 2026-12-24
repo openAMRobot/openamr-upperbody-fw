@@ -7,7 +7,9 @@ Upper-body firmware scope for OpenAMRobot: any required non-vendor end-effector 
 >
 > **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
 
-> **Status:** Planned; no implementation yet.
+> **Status:** Draft CTL-017 lift controller firmware for the NUCLEO-G491RE (with the DFR0131 terminal interposer and IFX007T shield; lane H, host and CI tested only, no powered lift): [`docs/lift/ctl017-lift-controller.md`](docs/lift/ctl017-lift-controller.md).
+>
+> **NUCLEO-G491RE only:** `ctl017-g491re.hex` stops at start-up with the bridge off if DEV_ID is not 0x479. That ID names a device category, not the exact board, so check both the NUCLEO-G491RE label and DEV_ID before any erase.
 
 The lift is approved in principle for OpenAMRobot 2.0 (P-03 Decision Addendum revision 19.0). Lift control is part of 2.0. The STM32H723ZG base controller (NUCLEO-H723ZG) commands the lift through a small CAN-to-lift interface module, an MCU or ready-made module acting as a CAN node on CAN3, through the generic actuator interface of the firmware core. Non-lift firmware in this repository needs its own agreed scope and acceptance criteria.
 
@@ -23,7 +25,7 @@ The lift is approved in principle for OpenAMRobot 2.0 (P-03 Decision Addendum re
 - Central control electronics remain inside the mobile platform; integral electronics stay with their devices.
 
 ## OpenAMRobot 2.0 lift baseline (approved in principle)
-- Lift column: DOLD Hexalift V4 350 mm primary, order code BS-HM240G350530-MFF24: 530 mm retracted, 880 mm extended, 11.7 kg catalogue mass, 24 V DC, two Hall sensors and two end switches. TiMOTION TL3 400 mm fallback.
+- Lift column: DOLD Hexalift V4 350 mm primary, order code BS-HM240G350530-MFF24: 530 mm retracted, 880 mm extended, 11.7 kg catalogue mass, 24 V DC, two Hall sensors and two internal end switches (they open the motor circuit; there is no readable switch signal). TiMOTION TL3 400 mm fallback.
 - Shoulder height 1000 to 1350 mm, measured at the OpenArm arm mount point (`openarm_{side}_base_link`); the upstream OpenArm body is not used.
 - Arm mount 0.180 m ahead of the lift column axis, y +/-0.031 m, rpy 0, shoulder spacing 307 mm, 0.166 m above the column top plate.
 - Column axis x +0.060 m from `base_link` at `bp000` (330 mm behind the chassis front edge) and x +0.110 m at `bp050`.
@@ -35,12 +37,12 @@ The lift is approved in principle for OpenAMRobot 2.0 (P-03 Decision Addendum re
 
 ## Lift sensing and safety (decision record, issue #9)
 Recorded in [issue #9](https://github.com/openAMRobot/openamr-upperbody-fw/issues/9) (7 October 2026). This README records the decisions; it implements no firmware or safety function.
-- The CAN-to-lift interface module drives the motor stage and reads the Hall pulses and both end switches.
-- Lift position comes from the Hall count, referenced to an end switch.
+- The CAN-to-lift interface module drives the motor stage and reads the Hall pulses. The column's end switches are internal and cannot be read; the lower one is found by its cut-off of the motor current.
+- Lift position comes from the Hall count, referenced to the lower internal cut-off.
 - The module publishes lift position, validity and age. A stale lift state makes the head-camera transform invalid.
 - On E-stop, lift power is removed through the hardwired safety chain. The lift holds position with no uncontrolled descent, and its position survives without re-homing.
 - The E-stop safe-park procedure includes the lift retracted.
-- Lift motion only with the base stopped and the arms in the stowed or carry safe pose.
+- Lift motion only with the base stopped and both arms STOWED (STOWED only, OD-6; CARRY is future work).
 
 Part of the OpenAMRobot ecosystem: https://github.com/openAMRobot
 
