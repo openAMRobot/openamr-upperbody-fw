@@ -13,7 +13,7 @@ This branch replaces the stacked drafts #25 (motion core), #26 (verification), #
 | implementations | `firmware/lift_hw/{ifx007t,hall2,internal_cutoff}/` | IFX007T bridge and IS/VS sense, two-Hall counter, end stop from the internal cut-off |
 | node | `firmware/lift_node/` | CAN3 frames: NMT, heartbeat, permit consumer, LiftCommand, status |
 | shared | `firmware/timebase/`, `firmware/transport/` | platform-fw `tick_clock` and `can_tx_tracker`, unchanged copies (section 8) |
-| board | `boards/stm32/nucleo_g491re/` | clocks, pins, TIM20 Hall counter, ADC1, FDCAN1, IWDG, early boot and device check, for both boards (`CTL017_BOARD`). CMSIS registers, no HAL |
+| board | `boards/stm32/nucleo_g491re/` | clocks, pins, TIM1 Hall counter, ADC1, FDCAN1, IWDG, early boot and device check, for both boards (`CTL017_BOARD`). CMSIS registers, no HAL |
 | configuration | `boards/stm32/nucleo_g491re/Config/oamr_lift_config.h` | every measured or data-sheet value, with its source |
 
 ### Images: one per board
@@ -44,13 +44,17 @@ The end stop is a build profile (`OAMR_LIFT_END_STOP`): `internal_cutoff` is the
 |---|---|---|---|
 | IN U / V / W | D11 / D10 / D9 | PA7 / PB6 / PC7 | GPIO; W always low |
 | INH U / V / W | D6 / D5 / D3 | PB10 / PB4 / PB3 | GPIO; W always low |
-| Hall 1 / 2 | | PB2 / PC2 | TIM20 CH1 AF3 / CH2 AF6, encoder mode, no internal pull. PB2 is TT_a (not 5 V tolerant), PC2 FT_a: open-collector Hall outputs assumed (to verify on the unit), external pull-ups to 3.3 V |
+| Hall 1 / 2 | D7 / D8 | PA8 / PA9 | TIM1 CH1 / CH2 AF6, encoder mode, no internal pull. Wired to the DFR0131 screw terminals; the IFX007T shield leaves D7 and D8 open |
 | VS | A0 | PA0 | ADC1_IN1 through the shield divider |
 | IS | A4 | PC1 | ADC1_IN7 (shipped bridges: A4 on PC1, not PB9) |
 | CAN | | PA11 / PA12 | FDCAN1 AF9 (H723 FDCAN3 to the lift board's FDCAN1) |
 | high impedance | | PB9, PA15 | analog, no pull |
 
 All six bridge inputs have 4.7 kOhm pull-downs on the shield terminals. They hold the inputs low from reset until the first instruction of `SystemInit`, and through a reset, a reflash or a watchdog reset.
+
+**Hall levels.** PA8 and PA9 are 5 V tolerant (FT, DS13122 table 12) as digital inputs of a powered MCU with the internal pulls off. **Never 5 V into an unpowered MCU.** Open-collector Hall outputs are assumed, to be verified on the unit, disconnected from the MCU: only a verified open-collector output gets the external 10 kOhm pull-up to 3.3 V; a driven output, or one with its own pull-up to 5 V, gets none.
+
+**PA9 and IN V.** From reset until `SystemInit` sets `UCPD1_DBDIS`, a high PA9 (UCPD1_DBCC1) can switch a 5.1 kOhm pull-down onto PB6 (IN V), in parallel with the fitted 4.7 kOhm: only a stronger low. PB4 (INH V) has its own control pin, PA10, which is not wired.
 
 The motor is between half-bridges U (M1, connector pin 1) and V (M2, pin 8). UP drives pin 1 positive (19 Dec). The bridge is driven fully on or off: no PWM, so the IS reading is never an off-phase sample.
 
@@ -192,7 +196,7 @@ Host test projects: `tests/host/shared`, `tests/host/lift_core`, `tests/host/lif
 
 ## 10. What is host or simulation only
 
-Everything above runs on the host or in CI: the core, the node and the hardware implementations against scripted inputs and a column model with placeholder speed and currents. The G491RE and G474RE images are built in CI but have not run on a board. The board layer (clock tree, TIM20 counting, ADC scaling, FDCAN timing and filters, IWDG period, reset levels) is not tested on the host and needs the bench.
+Everything above runs on the host or in CI: the core, the node and the hardware implementations against scripted inputs and a column model with placeholder speed and currents. The G491RE and G474RE images are built in CI but have not run on a board. The board layer (clock tree, TIM1 counting, ADC scaling, FDCAN timing and filters, IWDG period, reset levels) is not tested on the host and needs the bench.
 
 ## 11. First check on the bench: lift motor electrically isolated, no motion
 
@@ -211,7 +215,7 @@ Alex approved this check only. The motor connector is out (or M1/M2 open), the s
 ## 12. Open items
 
 - Named heights: 5 / 175 / 345 mm are prototype targets (section 7); the shoulder-height mapping is an owner and mechanical decision after measurement.
-- Hall outputs: open collector assumed, to be verified on the unit disconnected from the MCU. PB2 is not 5 V tolerant: a driven 5 V output needs an interface before PB2.
+- Hall outputs: open collector assumed, to be verified on the unit disconnected from the MCU (section 2, Hall levels), with the power-up and power-down order of the Hall +5 V and the MCU.
 - No sense of the Hall +5 V: a rail loss at rest without an edge is invisible; while driven, a frozen Hall with current is STALL after `silence_ms`. Not reported as rail health.
 - An open lead that opens during the seek and remakes during the pause can still pass the back-off; characterize with an independent position check, otherwise keep homing uncommissioned (the `ref_sensor` profile is the fallback).
 - A never-seen LiftCommand delayed across a withdrawal within one producer boot looks new; closing it needs an agreed boot/session and grant freshness with the command producer (OD-5, platform-sw #159).

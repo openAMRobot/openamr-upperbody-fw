@@ -24,7 +24,7 @@ uint32_t board_us_counter(void);  /* TIM2, 1 MHz, 32 bit */
 void board_bridge_write_inh(void *ctx, bool u, bool v, bool w);
 void board_bridge_write_in(void *ctx, bool u, bool v, bool w);
 
-/* board_hall.c: TIM20 quadrature counter */
+/* board_hall.c: TIM1 quadrature counter */
 void board_hall_init(void);
 uint16_t board_hall_counter(void *ctx);
 bool board_hall_supply_ok(void *ctx);

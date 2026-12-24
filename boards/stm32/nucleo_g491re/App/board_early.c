@@ -60,7 +60,7 @@ void SystemInit(void)
     pin_analog(GPIOB, 9u);
     pin_analog(GPIOA, 15u);
 
-    /* The UCPD1 dead-battery Rd on PB4/PB6 depends on PA9/PA10; RM0440 recommends disabling it. */
+    /* The UCPD1 dead-battery Rd on PB6/PB4 follows PA9 (Hall 2)/PA10; RM0440 recommends disabling it. */
     RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
     (void)RCC->APB1ENR1;
     PWR->CR3 |= PWR_CR3_UCPD_DBDIS;

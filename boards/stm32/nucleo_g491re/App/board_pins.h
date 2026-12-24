@@ -4,9 +4,8 @@
 
 /*
  * NUCLEO-G491RE or NUCLEO-G474RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of 20 Dec 2026,
- * section 3). Hall pins: the candidate pair of the FW10 review (TIM20, the G491 has no TIM5), checked
- * against ST open pin data STM32G491R(C-E)Tx / GPIO STM32G49x_gpio_v1_0; the G474RE has the same pins
- * and functions (DS12288 tables 11 to 13).
+ * section 3). Hall pins (24 Dec 2026): D7/D8 screw terminals of the DFR0131, not used by the IFX007T
+ * shield; DS13122 tables 12 and 13, UM2505 table 15. The G474RE has the same pins and functions.
  *
  *   function   Arduino  pin    use
  *   IN U       D11      PA7    GPIO, M1 (connector pin 1)
@@ -15,9 +14,9 @@
  *   INH U      D6       PB10   GPIO
  *   INH V      D5       PB4    GPIO (NJTRST pull-up at reset: 4.7 kOhm pull-down fitted)
  *   INH W      D3       PB3    GPIO, always low (JTDO/SWO lost; SWD stays)
- *   Hall 1     -        PB2    TIM20_CH1 AF3 (CN10-22), no internal pull, TT_a: not 5 V tolerant
- *   Hall 2     -        PC2    TIM20_CH2 AF6 (CN7-35), no internal pull, FT_a
- *              (open-collector Hall outputs assumed, external pull-ups to 3.3 V)
+ *   Hall 1     D7       PA8    TIM1_CH1 AF6, no internal pull, FT_f: 5 V tolerant while powered
+ *   Hall 2     D8       PA9    TIM1_CH2 AF6, no internal pull, FT_fd: 5 V tolerant while powered
+ *              (external pull-ups to 3.3 V only for verified open-collector Hall outputs)
  *   VS         A0       PA0    ADC1_IN1, shield divider
  *   IS         A4       PC1    ADC1_IN7 (shipped solder bridges: A4 on PC1, not PB9)
  *   CAN RX/TX  -        PA11/PA12  FDCAN1 AF9 (H723 FDCAN3 <-> G491 FDCAN1)
@@ -39,11 +38,11 @@
 #define BOARD_INH_W_PORT GPIOB
 #define BOARD_INH_W_PIN 3u
 
-#define BOARD_HALL1_PORT GPIOB
-#define BOARD_HALL1_PIN 2u
-#define BOARD_HALL1_AF 3u
-#define BOARD_HALL2_PORT GPIOC
-#define BOARD_HALL2_PIN 2u
+#define BOARD_HALL1_PORT GPIOA
+#define BOARD_HALL1_PIN 8u
+#define BOARD_HALL1_AF 6u
+#define BOARD_HALL2_PORT GPIOA
+#define BOARD_HALL2_PIN 9u
 #define BOARD_HALL2_AF 6u
 
 #define BOARD_VS_PORT GPIOA

@@ -59,7 +59,7 @@ static const internal_cutoff_config_t oamr_lift_cutoff_config = {
     .jam_ms = 500u,
 };
 
-#define OAMR_LIFT_HALL_UP_SIGN 1   /* bench: TIM20 counts up when the lift moves up */
+#define OAMR_LIFT_HALL_UP_SIGN 1   /* bench: TIM1 counts up when the lift moves up */
 #define OAMR_LIFT_HALL_MAX_STEP 64u
 
 /* IFX007T IS and VS sense on the solderless shield network [A20]. */
