@@ -2,7 +2,7 @@
 #include "board.h"
 #include "board_pins.h"
 
-/* 170 MHz: HSE 24 MHz / 6 x 85 / 2, range 1 boost, 4 wait states (RM0440 6.3.3, 5.1.5). */
+/* 170 MHz: HSE 24 MHz / 6 x 85 / 2, range 1 boost, 4 wait states (RM0440 6.1.5, 5.3.3). */
 
 #define HSE_TIMEOUT 1000000u
 
@@ -34,6 +34,9 @@ bool board_clock_init(void)
     if (!wait_set(&RCC->CR, RCC_CR_HSERDY)) {
         return false;
     }
+    /* Range 1 normal to boost (RM0440 6.1.5, 7.2.7): AHB /2 first, then boost, wait states, switch
+     * to the PLL, at least 1 us, AHB /1. */
+    RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_HPRE) | RCC_CFGR_HPRE_DIV2;
     PWR->CR5 &= ~PWR_CR5_R1MODE; /* range 1 boost, needed above 150 MHz */
     FLASH->ACR = FLASH_ACR_LATENCY_4WS | FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN;
     if ((FLASH->ACR & FLASH_ACR_LATENCY) != FLASH_ACR_LATENCY_4WS) {
@@ -45,14 +48,13 @@ bool board_clock_init(void)
     if (!wait_set(&RCC->CR, RCC_CR_PLLRDY)) {
         return false;
     }
-    /* AHB /2 for the switch, then /1 after at least 1 us (RM0440 6.2.7). */
-    RCC->CFGR = (RCC->CFGR & ~(RCC_CFGR_HPRE | RCC_CFGR_SW)) | RCC_CFGR_HPRE_DIV2 | RCC_CFGR_SW_PLL;
+    RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | RCC_CFGR_SW_PLL;
     for (n = 0u; n < HSE_TIMEOUT && (RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL; ++n) {
     }
     if ((RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL) {
         return false;
     }
-    for (n = 0u; n < 200u; ++n) {
+    for (n = 0u; n < 200u; ++n) { /* >= 200 cycles at HCLK 85 MHz: > 2 us */
         __NOP();
     }
     RCC->CFGR &= ~(RCC_CFGR_HPRE | RCC_CFGR_PPRE1 | RCC_CFGR_PPRE2);
