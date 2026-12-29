@@ -7,7 +7,7 @@ Upper-body firmware scope for OpenAMRobot: any required non-vendor end-effector 
 >
 > **[See all ten tracks →](https://botshare.ai/contribute)** · **[Contributing guide →](CONTRIBUTING.md)**
 
-> **Status:** Draft CTL-017 lift controller firmware for the NUCLEO-G491RE (with the DFR0131 terminal interposer and IFX007T shield; lane H, host and CI tested only, no powered lift): [`docs/lift/ctl017-lift-controller.md`](docs/lift/ctl017-lift-controller.md).
+> **Status:** Draft CTL-017 lift controller firmware for the NUCLEO-G491RE (with the DFR0060 screw shield and IFX007T shield; lane H, host and CI tested only, no powered lift): [`docs/lift/ctl017-lift-controller.md`](docs/lift/ctl017-lift-controller.md).
 >
 > **NUCLEO-G491RE only:** `ctl017-g491re.hex` stops at start-up with the bridge off if DEV_ID is not 0x479. That ID names a device category, not the exact board, so check both the NUCLEO-G491RE label and DEV_ID before any erase.
 

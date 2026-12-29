@@ -57,7 +57,7 @@ void SystemInit(void)
     pin_low_output(BOARD_IN_V_PORT, BOARD_IN_V_PIN);
     pin_low_output(BOARD_IN_W_PORT, BOARD_IN_W_PIN);
 
-    pin_analog(GPIOB, 9u);
+    pin_analog(BOARD_CAN_PORT, BOARD_CAN_TX_PIN); /* until board_can_init */
     pin_analog(GPIOA, 15u);
 
     /* The UCPD1 dead-battery Rd on PB6/PB4 follows PA9 (Hall 2)/PA10; RM0440 recommends disabling it. */

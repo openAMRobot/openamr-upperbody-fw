@@ -33,17 +33,19 @@ CI (`image`) checks the vector table at 0x08000000, the initial SP 0x20018000 an
 
 The end stop is a build profile (`OAMR_LIFT_END_STOP`): `internal_cutoff` is the only one implemented; `ref_sensor` is reserved. `lift_core_include_guard` fails if the core or an interface header includes anything but the core, the four interfaces and C standard headers.
 
-## 2. Pins (Alex, solderless decision of 20 Dec 2026, section 3; DFR0131 terminal interposer)
+## 2. Pins (Alex, solderless decision of 20 Dec 2026, section 3; DFR0060 screw shield, the fallback there, chosen on 28 Dec 2026)
 
 | Function | Arduino | G491RE | Use |
 |---|---|---|---|
 | IN U / V / W | D11 / D10 / D9 | PA7 / PB6 / PC7 | GPIO; W always low |
 | INH U / V / W | D6 / D5 / D3 | PB10 / PB4 / PB3 | GPIO; W always low |
-| Hall 1 / 2 | D7 / D8 | PA8 / PA9 | TIM1 CH1 / CH2 AF6, encoder mode, no internal pull. Wired to the DFR0131 screw terminals; the IFX007T shield leaves D7 and D8 open |
+| Hall 1 / 2 | D7 / D8 | PA8 / PA9 | TIM1 CH1 / CH2 AF6, encoder mode, no internal pull. Wired to the DFR0060 screw terminals; the IFX007T shield leaves D7 and D8 open |
 | VS | A0 | PA0 | ADC1_IN1 through the shield divider |
 | IS | A4 | PC1 | ADC1_IN7 (shipped bridges: A4 on PC1, not PB9) |
-| CAN | | PA11 / PA12 | FDCAN1 AF9 (H723 FDCAN3 to G491 FDCAN1) |
-| high impedance | | PB9, PA15 | analog, no pull |
+| CAN RX / TX | D15 / D14 | PB8 / PB9 | FDCAN1 AF9 (H723 FDCAN3 to G491 FDCAN1). Screws SCL / SDA of the DFR0060; the IFX007T shield leaves D14 and D15 open |
+| high impedance | | PA15; PB9 until the CAN set-up | analog, no pull |
+
+**Boot pin.** PB8 is also BOOT0, and the CAN transceiver holds RX high at rest. The option bytes must therefore hold nSWBOOT0 = 0 and nBOOT0 = 1 (RM0440 2.6.1, table 5, and 4.7.8; UM2505 table 16, note 2). Otherwise the chip can start its system memory instead of this image: no boot-up on CAN3 and no `SystemInit`. The six bridge inputs then have only their pull-downs; what the system memory does with these pins is not verified. JP7 stays open.
 
 All six bridge inputs have 4.7 kOhm pull-downs on the shield terminals. They hold the inputs low from reset until the first instruction of `SystemInit`, and through a reset, a reflash or a watchdog reset.
 
@@ -156,7 +158,7 @@ Compared with the OD proposal v1 of #21/#22, this build has no SDO server, no EM
 
 ## 6. Safe outputs
 
-- `SystemInit`, the first code after reset (before `.data` and `.bss`), drives INH U/V/W then IN U/V/W low as push-pull outputs (PB4 loses its NJTRST pull-up), sets PB9 and PA15 analog, disables the UCPD1 dead-battery pull-downs, then checks the device (section 1, Image): on the wrong device it stops there with all six low.
+- `SystemInit`, the first code after reset (before `.data` and `.bss`), drives INH U/V/W then IN U/V/W low as push-pull outputs (PB4 loses its NJTRST pull-up), sets PB9 (CAN TX) and PA15 analog, disables the UCPD1 dead-battery pull-downs, then checks the device (section 1, Image): on the wrong device it stops there with all six low.
 - Clock start-up (`board_clock.c`, RM0440 6.1.5 and 7.2.7): AHB /2 before range 1 boost (R1MODE cleared), then 4 wait states, PLL, at least 1 us, AHB /1.
 - From then on the outputs change only through the core; at init and in every idle, fault and loss state the command is OFF (all six low). There is no PWM timer and no output toggling before a deliberate, admitted command.
 - Clock, ADC, CAN or end-stop configuration failure at start-up: outputs off and the board halts before the watchdog starts. An invalid lift configuration refuses every motion command (13).
@@ -197,10 +199,10 @@ Everything above runs on the host or in CI: the core, the node and the hardware 
 
 Alex approved this check only. The motor connector is out (or M1/M2 open), the switched stage supply is isolated and unqualified Hall leads are disconnected. **No HOME or MOVE command is sent** (the image refuses them anyway: uncommissioned profile, 13).
 
-1. With power off: the DFR0131 seats and passes the six bridge nets; the six local 4.7 kOhm pull-downs, common logic ground, A0 to A3 trims, A4 clamp and A4 to PC1 / A5 to PC0 routing are as in Alex's section 3. Do not press the DFR0131 A5 button. CAN3 terminated, 500 kbit/s, with an active peer to acknowledge.
-2. Before any erase: read the board label (NUCLEO-G491RE) and, over ST-LINK, DEV_ID (`0xE0042000` bits 11:0, 0x479), REV_ID and the option bytes; record them, change nothing. Any other label or DEV_ID: stop, do not flash. Check the SHA-256 of `ctl017-g491re.hex` from the CI artifact `ctl017-g491re-<sha>` of the PR head against its `SHA256SUMS` and the PR, then flash only that file.
-3. Close the debug session and cold-boot (power off and on) at least ten times. Each time: boot-up 0x710, a heartbeat every 100 ms, CAN bit 2 us (170 MHz clock start) and the six bridge inputs low at the shield pins. No HOME or MOVE.
-4. Scope INH U/V/W and IN U/V/W at the shield pins through logic power-up, NRST held and released, a reflash and a debug halt longer than 200 ms (the IWDG must reset: new boot-up, TPDO2 byte 7 bit 2 set; other reset bits may coexist). All six stay low; record the levels against the IFX007T input low threshold. Measure the switched VS independently: TPDO1 bit 6 is a present bit, not a voltage.
+1. Program the board alone, on USB power (JP5 on 1-2): no shield, no external 5 V, no CAN transceiver. Before any erase: read the board label (NUCLEO-G491RE) and, over ST-LINK, DEV_ID (`0xE0042000` bits 11:0, 0x479), REV_ID and the option bytes; record them. Any other label or DEV_ID, or RDP not at level 0: stop, do not flash. Set nSWBOOT0 = 0 and nBOOT0 = 1 (section 2, Boot pin) if they differ, power-cycle, read all option bytes again: these two are right and nothing else has changed. Check the SHA-256 of `ctl017-g491re.hex` from the CI artifact `ctl017-g491re-<sha>` of the last PR run (`<sha>` is the merge commit) against its `SHA256SUMS` and the PR, then flash only that file. Unplug USB.
+2. With power off, move JP5 to 5-6 and fit the stack. Never feed the 5 V screw with JP5 on 1-2. The DFR0060 seats and passes the six bridge nets; SCL has continuity to PB8 (the pin of JP7 without the 10 kOhm to ground) and to CN10-3, SDA to PB9 (CN10-5); SCL to SDA, A4 to D14, A5 to D15 and A5 to PA15 (CN7-17) are open; JP7 is open; the six local 4.7 kOhm pull-downs, common logic ground, A0 to A3 trims, A4 clamp and A4 to PC1 / A5 to PC0 routing are as in Alex's section 3. CAN3 terminated, 500 kbit/s, with an active peer to acknowledge.
+3. Cold-boot (external 5 V off and on) at least ten times, with USB unplugged and the CAN transceiver connected. Each time: boot-up 0x710, a heartbeat every 100 ms, CAN bit 2 us (170 MHz clock start) and the six bridge inputs low at the shield pins. No HOME or MOVE.
+4. Scope INH U/V/W and IN U/V/W at the shield pins through logic power-up, NRST held and released, a reflash and a debug halt longer than 200 ms (the IWDG must reset: new boot-up, TPDO2 byte 7 bit 2 set; other reset bits may coexist). All six stay low; record the levels against the IFX007T input low threshold. For the reflash and the halt: external 5 V on first, LD3 lit, then plug in USB (UM2505 7.4.1). Measure the switched VS independently: TPDO1 bit 6 is a present bit, not a voltage.
 5. On CAN3: boot-up 0x710 `00`, then a heartbeat every 100 ms; after NMT start, TPDO1 0x190 every 100 ms (UNHOMED, flag bit 7, bits 3 and 4 always 0) and **TPDO2 0x290 with every TPDO1** (byte 0 = 2). A missing TPDO2 is a recorded failure.
 6. Permit: grants, deny, an observed H723 boot-up, 200 ms silence and a real NMT leave and re-enter. Watch TPDO2 byte 6 bit 3 (permit valid) and byte 4 (generation, +1 per grant after a withdrawal). After OPERATIONAL resumes, no valid permit before a fresh grant. A repeated NMT START must not clear the permit.
 7. Commands, no motion: the first frame after a reset answers 14 (a STOP answers 0); fresh STOP and CLEAR_FAULT answer 0. TPDO2 byte 6 bit 2 (duty budget left) stays clear for 540 s after the reset; set earlier is a recorded failure. The six inputs stay low throughout.

@@ -3,9 +3,10 @@
 #define BOARD_PINS_H
 
 /*
- * NUCLEO-G491RE + DFRobot DFR0131 terminal interposer + IFX007T shield (Alex, solderless decision of
- * 20 Dec 2026, section 3). Hall pins (24 Dec 2026): D7/D8 screw terminals of the DFR0131, not used by
- * the IFX007T shield; DS13122 tables 12 and 13, UM2505 table 15.
+ * NUCLEO-G491RE + DFRobot DFR0060 screw shield + IFX007T shield (Alex, solderless decision of
+ * 20 Dec 2026, section 3; the DFR0060 is the fallback there, chosen on 28 Dec 2026). Hall pins
+ * (24 Dec 2026): D7/D8 screw terminals, CAN pins (28 Dec 2026): D15/D14 screw terminals (SCL/SDA).
+ * The IFX007T shield uses none of the four; DS13122 tables 12 and 13, UM2505 table 15.
  *
  *   function   Arduino  pin    use
  *   IN U       D11      PA7    GPIO, M1 (connector pin 1)
@@ -19,8 +20,9 @@
  *              (external pull-ups to 3.3 V only for verified open-collector Hall outputs)
  *   VS         A0       PA0    ADC1_IN1, shield divider
  *   IS         A4       PC1    ADC1_IN7 (shipped solder bridges: A4 on PC1, not PB9)
- *   CAN RX/TX  -        PA11/PA12  FDCAN1 AF9 (H723 FDCAN3 <-> G491 FDCAN1)
- *   kept high impedance (analog, no pull): PB9, PA15
+ *   CAN RX/TX  D15/D14  PB8/PB9  FDCAN1 AF9 (H723 FDCAN3 <-> G491 FDCAN1)
+ *              PB8 is also BOOT0: the option bytes must hold nSWBOOT0 = 0 and nBOOT0 = 1 (RM0440 2.6.1, 4.7.8)
+ *   kept high impedance (analog, no pull): PA15; PB9 until board_can_init
  * All six bridge inputs have 4.7 kOhm pull-downs on the shield terminals.
  */
 #include "stm32g4xx.h"
@@ -52,9 +54,9 @@
 #define BOARD_IS_PIN 1u
 #define BOARD_IS_CHANNEL 7u
 
-#define BOARD_CAN_PORT GPIOA
-#define BOARD_CAN_RX_PIN 11u
-#define BOARD_CAN_TX_PIN 12u
+#define BOARD_CAN_PORT GPIOB
+#define BOARD_CAN_RX_PIN 8u
+#define BOARD_CAN_TX_PIN 9u
 #define BOARD_CAN_AF 9u
 
 #define BOARD_HSE_HZ 24000000u /* NUCLEO-G491RE (MB1367) X3; confirm on the delivered board */

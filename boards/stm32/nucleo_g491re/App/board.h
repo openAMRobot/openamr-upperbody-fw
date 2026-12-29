@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 /* board_early.c: SystemInit, the first code after reset (before .data and .bss): every bridge
- * input low, PB9/PA15 high impedance, UCPD dead-battery pull-downs off, then the device check
+ * input low, CAN TX/PA15 high impedance, UCPD dead-battery pull-downs off, then the device check
  * (board_id.h: on the wrong device it stops there, outputs low), FPU on. */
 void SystemInit(void);
 void board_bridge_off(void);
