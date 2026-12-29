@@ -1,0 +1,18 @@
+# Shared modules copied unchanged from openAMRobot/openamr-platform-fw.
+# Manual sync with normal review for now. The design mirrors openAMRobot/.github #127:
+# one source commit, every copied file with the SHA-256 of its content at that commit.
+# Fixes go to platform-fw first; a new pin replaces the commit and the hashes below.
+# Permit code (firmware/lift_link, firmware/safety, firmware/motion_safety) is never copied.
+#
+# Check: tools/sync/check_shared_modules.sh [--source <platform-fw checkout>]
+#
+# Columns: sha256  path-in-platform-fw  [path-here, when different]
+source openAMRobot/openamr-platform-fw
+commit 029ae610f6df1669a96b79c32fb9e3ad31310577
+c7cf8614b57b3986ef56690a1ec6841b0458ed6d867c42f162cfd1844542413c  firmware/timebase/include/oamr/tick_clock.h
+a605b29d0149703d93884219388019f143619ae925eb865d9819d3d9f9da509d  firmware/timebase/src/tick_clock.c
+a038f00c5bec48ee240b06c3d7039d64b9e73c0d8add80dc61b66b67af76c353  firmware/transport/include/oamr/can_tx_tracker.h
+6b75de5c5a0e795b8d32385fcaef5390faf350c8794390fcde8766812a5e31fd  firmware/transport/src/can_tx_tracker.c
+a5cb2294fe935ed84c5416799110cdf32dbc5169c852c37e19d77653df89a253  tests/host/common/test_harness.h
+23ff4dbcc82fb18c9d6d3baa3fbee3e75d6ab6302b5d9496dc0927d5dcdc114f  tests/host/base_io/test_tick_clock.c  tests/host/shared/test_tick_clock.c
+97a367d08d1df4bcdd85a0e1a6ea88e6d6bcbbe92307fcc4956a886c4474a9df  tests/host/transport/test_can_tx_tracker.c  tests/host/shared/test_can_tx_tracker.c

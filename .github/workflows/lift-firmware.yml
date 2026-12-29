@@ -1,0 +1,117 @@
+name: Lift firmware
+
+# CTL-017 lift controller: host tests of every tests/host project (warnings as errors, ASan and
+# UBSan), the check that the shared platform-fw modules are unchanged copies of the pinned commit,
+# and the NUCLEO-G491RE image. No hardware is involved.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcc
+      - name: Build and run each tests/host project
+        run: |
+          set +e; set -uo pipefail
+          failed=""
+          for proj in tests/host/*/CMakeLists.txt; do
+            dir=$(dirname "$proj"); name=$(basename "$dir"); ok=1
+            echo "::group::$name"
+            cmake -S "$dir" -B "build/$name" -G Ninja || ok=0
+            if [ "$ok" = 1 ]; then
+              cmake --build "build/$name" 2>&1 | tee "build/$name.log"
+              [ "${PIPESTATUS[0]}" = 0 ] || ok=0
+              if grep -E ': warning:' "build/$name.log"; then echo "::error::warnings in $name"; ok=0; fi
+            fi
+            if [ "$ok" = 1 ]; then
+              ctest --test-dir "build/$name" --output-on-failure --no-tests=error | tee "build/$name.ctest"
+              [ "${PIPESTATUS[0]}" = 0 ] || ok=0
+            fi
+            echo "::endgroup::"
+            if [ "$ok" = 1 ]; then
+              echo "- \`$name\`: $(grep -E 'tests passed' "build/$name.ctest" | tail -1)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- FAIL: \`$name\`" >> "$GITHUB_STEP_SUMMARY"; failed="$failed $name"
+            fi
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+
+  shared-modules:
+    name: Shared modules match platform-fw
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Pinned platform-fw commit
+        id: pin
+        run: echo "commit=$(awk '$1 == "commit" { print $2 }' tools/sync/shared_modules.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: openAMRobot/openamr-platform-fw
+          ref: ${{ steps.pin.outputs.commit }}
+          path: .platform-fw
+          fetch-depth: 0
+      - name: Compare
+        run: |
+          set -euo pipefail
+          tools/sync/check_shared_modules.sh --source .platform-fw | tee -a "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: NUCLEO-G491RE image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OUT: build/g491re
+      IMAGE: ctl017-g491re
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi=15:13.2.rel1-2 binutils-arm-none-eabi=2.42-1ubuntu1+23 libnewlib-arm-none-eabi=4.4.0.20231231-2 cmake ninja-build
+      - name: Build
+        run: |
+          set -euo pipefail
+          boards/stm32/nucleo_g491re/fetch_cmsis.sh
+          cmake -S boards/stm32/nucleo_g491re -B "$OUT" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/boards/stm32/nucleo_g491re/cmake/arm-none-eabi.cmake"
+          cmake --build "$OUT" 2>&1 | tee "$OUT.log"
+          if grep -E ': warning:' "$OUT.log"; then echo "::error::warnings in the G491RE build"; exit 1; fi
+      - name: Check the image
+        run: |
+          set -euo pipefail
+          elf="$OUT/$IMAGE.elf"
+          # Vector table at the flash base, initial SP at the end of SRAM2, reset handler in flash (Thumb).
+          [ "$(arm-none-eabi-objdump -h "$elf" | awk '$2 == ".isr_vector" { print $4 }')" = 08000000 ]
+          read -r sp reset < <(od -An -tx4 -N8 "$OUT/$IMAGE.bin")
+          [ "$sp" = 20018000 ] || { echo "::error::initial SP $sp"; exit 1; }
+          [ $(( 0x$reset & 1 )) = 1 ] && [ $(( 0x$reset >> 19 )) = $(( 0x08000000 >> 19 )) ] || { echo "::error::reset vector $reset"; exit 1; }
+          # The device check in SystemInit: DEV_ID 0x479 (1145).
+          arm-none-eabi-objdump -d --disassemble=SystemInit "$elf" > "$OUT/systeminit.lst"
+          grep -qE '#1145\b|0x479\b' "$OUT/systeminit.lst" || { echo "::error::DEV_ID 0x479 not in SystemInit"; exit 1; }
+          arm-none-eabi-nm "$elf" | grep -qw board_wrong_device
+          (cd "$OUT" && sha256sum "$IMAGE.elf" "$IMAGE.hex" "$IMAGE.bin" > SHA256SUMS)
+          { echo "**NUCLEO-G491RE** only (DEV_ID 0x479); commit \`${{ github.sha }}\`"
+            echo '```'; arm-none-eabi-size "$elf"; cat "$OUT/SHA256SUMS"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ctl017-g491re-${{ github.sha }}
+          path: |
+            ${{ env.OUT }}/${{ env.IMAGE }}.elf
+            ${{ env.OUT }}/${{ env.IMAGE }}.hex
+            ${{ env.OUT }}/${{ env.IMAGE }}.bin
+            ${{ env.OUT }}/${{ env.IMAGE }}.map
+            ${{ env.OUT }}/SHA256SUMS
