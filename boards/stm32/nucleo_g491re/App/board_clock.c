@@ -38,7 +38,8 @@ bool board_clock_init(void)
      * to the PLL, at least 1 us, AHB /1. */
     RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_HPRE) | RCC_CFGR_HPRE_DIV2;
     PWR->CR5 &= ~PWR_CR5_R1MODE; /* range 1 boost, needed above 150 MHz */
-    FLASH->ACR = FLASH_ACR_LATENCY_4WS | FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN;
+    /* DBG_SWEN stays set, as after reset: 0 locks the debugger out (RM0440 4.7.1). */
+    FLASH->ACR = FLASH_ACR_DBG_SWEN | FLASH_ACR_LATENCY_4WS | FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN;
     if ((FLASH->ACR & FLASH_ACR_LATENCY) != FLASH_ACR_LATENCY_4WS) {
         return false;
     }
