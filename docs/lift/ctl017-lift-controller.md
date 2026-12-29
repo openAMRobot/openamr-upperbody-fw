@@ -49,7 +49,11 @@ The end stop is a build profile (`OAMR_LIFT_END_STOP`): `internal_cutoff` is the
 
 All six bridge inputs have 4.7 kOhm pull-downs on the shield terminals. They hold the inputs low from reset until the first instruction of `SystemInit`, and through a reset, a reflash or a watchdog reset.
 
-**Hall levels.** PA8 and PA9 are 5 V tolerant (FT, DS13122 table 12) as digital inputs of a powered MCU with the internal pulls off. **Never 5 V into an unpowered MCU.** Open-collector Hall outputs are assumed, to be verified on the unit, disconnected from the MCU: only a verified open-collector output gets the external 10 kOhm pull-up to 3.3 V; a driven output, or one with its own pull-up to 5 V, gets none.
+**Hall levels.** PA8 and PA9 are 5 V tolerant (FT, DS13122 table 12) as digital inputs of a powered MCU with the internal pulls off. **Never 5 V into an unpowered MCU.** With VDD = 0 the data sheet allows 3.6 V in operation (table 17) and 4.0 V as absolute maximum (table 14).
+
+**Hall pull-ups.** Every lift has an external 10 kOhm pull-up from each Hall line to 3.3 V, fitted from the start (electrical lead, 29 Dec 2026). The Hall outputs are taken as open collector, based on two pin lists of the maker (Baumeister & Schack catalogue, August 2022, PDF page 73). The list of the round plug MAS80S says so: "8 = Hall Transmitter 1 open collector output (green)", "6 = Hall Transmitter 2 open collector output (blue)". The list of the Molex plug, which this column has, gives the same wire colours without the output type: "4 = green Hallsignal 1", "5 = blue Hallsignal 2". So for this column, open collector is our reading of the lists, not a printed value.
+
+The levels are measured at PA8 and PA9 in the first approved lift run: about 0 V and about 3.3 V. More than 3.6 V on a line means that the output drives the line or has its own pull-up to 5 V. Then stop: the wiring must change (a divider or a level shifter) before the lift is used. The Hall +5 V and the board share one 5 V feed (screw 5V of the DFR0060), and the board makes its 3.3 V from it. A line driven to 5 V while the board has lost its 3.3 V would put PA8 and PA9 outside the data sheet, so the order at power-up and power-down stays open until that run.
 
 **PA9 and IN V.** From reset until `SystemInit` sets `UCPD1_DBDIS`, a high PA9 (UCPD1_DBCC1) can switch a 5.1 kOhm pull-down onto PB6 (IN V), in parallel with the fitted 4.7 kOhm: only a stronger low. PB4 (INH V) has its own control pin, PA10, which is not wired.
 
@@ -212,7 +216,7 @@ Alex approved this check only. The motor connector is out (or M1/M2 open), the s
 ## 12. Open items
 
 - Named heights: 5 / 175 / 345 mm are prototype targets (section 7); the shoulder-height mapping is an owner and mechanical decision after measurement.
-- Hall outputs: open collector assumed, to be verified on the unit disconnected from the MCU (section 2, Hall levels), with the power-up and power-down order of the Hall +5 V and the MCU.
+- Hall outputs: taken as open collector, which is not printed for the Molex plug (section 2, Hall pull-ups). The first approved lift run measures the levels at PA8 and PA9 and the order of the Hall +5 V and the 3.3 V at power-up and power-down.
 - No sense of the Hall +5 V: a rail loss at rest without an edge is invisible; while driven, a frozen Hall with current is STALL after `silence_ms`. Not reported as rail health.
 - An open lead that opens during the seek and remakes during the pause can still pass the back-off; characterize with an independent position check, otherwise keep homing uncommissioned (the `ref_sensor` profile is the fallback).
 - A never-seen LiftCommand delayed across a withdrawal within one producer boot looks new; closing it needs an agreed boot/session and grant freshness with the command producer (OD-5, platform-sw #159).

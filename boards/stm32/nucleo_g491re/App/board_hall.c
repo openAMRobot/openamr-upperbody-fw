@@ -5,8 +5,9 @@
 /*
  * TIM1 in encoder mode 3 (both edges of both channels), 16 bit.
  * No internal pulls. PA8 and PA9 are 5 V tolerant (FT, DS13122) only while the MCU is powered: never
- * 5 V into an unpowered MCU. The Hall outputs are assumed open collector (to be verified on the unit,
- * disconnected from the MCU) and then need external pull-ups to 3.3 V; a driven output gets none.
+ * 5 V into an unpowered MCU. Every lift has external 10 kOhm pull-ups to 3.3 V. The Hall outputs are taken
+ * as open collector (the maker's pin lists); the first approved lift run measures the levels
+ * (docs/lift/ctl017-lift-controller.md, section 2).
  */
 
 static void pin_af(GPIO_TypeDef *port, uint32_t pin, uint32_t af)

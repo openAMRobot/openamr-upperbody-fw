@@ -17,7 +17,7 @@
  *   INH W      D3       PB3    GPIO, always low (JTDO/SWO lost; SWD stays)
  *   Hall 1     D7       PA8    TIM1_CH1 AF6, no internal pull, FT_f: 5 V tolerant while powered
  *   Hall 2     D8       PA9    TIM1_CH2 AF6, no internal pull, FT_fd: 5 V tolerant while powered
- *              (external pull-ups to 3.3 V only for verified open-collector Hall outputs)
+ *              (external 10 kOhm pull-ups to 3.3 V on every lift; levels: first approved lift run)
  *   VS         A0       PA0    ADC1_IN1, shield divider
  *   IS         A4       PC1    ADC1_IN7 (shipped solder bridges: A4 on PC1, not PB9)
  *   CAN RX/TX  D15/D14  PB8/PB9  FDCAN1 AF9 (H723 FDCAN3 <-> G491 FDCAN1)
